@@ -1,0 +1,909 @@
+import "./style.css";
+import { type AppState, type Backend, type Fragment, type RepoStatus, type Workspace, createBackend, inTauri } from "./api";
+import { type DraftEditor, createEditor, pinSvg } from "./editor";
+import { h, relativeTime } from "./dom";
+import { parseTokens, renderLabels } from "./tokens";
+
+// ---- 状態 -------------------------------------------------------------------
+
+interface UiState {
+  app: AppState;
+  fragments: Fragment[];
+  currentId: string | null;
+  filter: "active" | "archived";
+  listHidden: boolean;
+  expanded: boolean;
+  sendMenuOpen: boolean;
+  wsMenuOpen: boolean;
+}
+
+let backend: Backend;
+let editor: DraftEditor;
+const ui: UiState = {
+  app: { workspaces: [], currentWorkspaceId: null, target: null, repoStatus: [] },
+  fragments: [],
+  currentId: null,
+  filter: "active",
+  listHidden: false,
+  expanded: false,
+  sendMenuOpen: false,
+  wsMenuOpen: false,
+};
+
+const $ = <T extends HTMLElement>(sel: string) => document.querySelector(sel) as T;
+const current = () => ui.fragments.find((f) => f.id === ui.currentId) ?? null;
+const currentWs = () => ui.app.workspaces.find((w) => w.id === ui.app.currentWorkspaceId) ?? null;
+const syncing = () => ui.app.repoStatus.some((r) => r.state === "pending" || r.state === "syncing");
+
+function upsert(f: Fragment) {
+  const i = ui.fragments.findIndex((x) => x.id === f.id);
+  if (i >= 0) ui.fragments[i] = f;
+  else ui.fragments.unshift(f);
+}
+
+// ---- 通知 -------------------------------------------------------------------
+
+function toast(msg: string, kind: "info" | "error" = "info") {
+  const el = h("div", { class: `toast ${kind}`, role: kind === "error" ? "alert" : "status" }, msg);
+  $("#toasts").append(el);
+  setTimeout(() => el.remove(), kind === "error" ? 6000 : 2500);
+}
+
+async function guard<T>(p: Promise<T>): Promise<T | undefined> {
+  try {
+    return await p;
+  } catch (e) {
+    toast(String(e), "error");
+    return undefined;
+  }
+}
+
+// ---- 保存 -------------------------------------------------------------------
+
+let saveTimer: number | undefined;
+let pendingSave: { id: string; body: string } | null = null;
+
+function scheduleSave(body: string) {
+  const f = current();
+  if (!f) return;
+  f.body = body;
+  pendingSave = { id: f.id, body };
+  clearTimeout(saveTimer);
+  saveTimer = window.setTimeout(flushSave, 300);
+}
+
+async function flushSave() {
+  clearTimeout(saveTimer);
+  const p = pendingSave;
+  pendingSave = null;
+  if (!p) return;
+  const f = await guard(backend.updateBody(p.id, p.body));
+  if (f) {
+    // 保存中に打った文字を上書きしないよう本文は手元のものを残す
+    const local = ui.fragments.find((x) => x.id === f.id);
+    upsert({ ...f, body: local?.body ?? f.body });
+    renderNav();
+    renderTitle();
+  }
+}
+
+// ---- 断片の操作 ---------------------------------------------------------------
+
+function isEmpty(f: Fragment) {
+  return !f.body.trim() && !f.title;
+}
+
+async function selectFragment(id: string | null, focus = true) {
+  await flushSave();
+  const prev = current();
+  if (prev && prev.id !== id && isEmpty(prev) && prev.status === "active") {
+    ui.fragments = ui.fragments.filter((f) => f.id !== prev.id);
+    guard(backend.deleteFragment(prev.id));
+  }
+  ui.currentId = id;
+  editor.setDoc(current()?.body ?? "");
+  render();
+  if (focus) editor.focus();
+}
+
+async function newFragment(body = "", title: string | null = null, open = true) {
+  const ws = ui.app.currentWorkspaceId;
+  if (!ws) {
+    openSettings(null);
+    return;
+  }
+  const existing = current();
+  if (open && !body && existing && isEmpty(existing)) {
+    editor.focus();
+    return;
+  }
+  const f = await guard(backend.createFragment(ws, body, title));
+  if (!f) return;
+  upsert(f);
+  if (open) {
+    ui.filter = "active";
+    await selectFragment(f.id);
+  } else {
+    renderNav();
+    toast(`「${f.displayTitle}」を断片にしました`);
+  }
+}
+
+function nextActive(excludeId: string): Fragment | null {
+  return ui.fragments.filter((f) => f.status === "active" && f.id !== excludeId).sort((a, b) => b.updatedAt - a.updatedAt)[0] ?? null;
+}
+
+async function archive(id: string) {
+  const f = await guard(backend.setStatus(id, "archived"));
+  if (!f) return;
+  upsert(f);
+  if (ui.currentId === id && ui.filter === "active") {
+    const n = nextActive(id);
+    if (n) await selectFragment(n.id, false);
+    else await newFragment();
+  }
+  render();
+}
+
+async function unarchive(id: string) {
+  const f = await guard(backend.setStatus(id, "active"));
+  if (f) upsert(f);
+  ui.filter = "active";
+  render();
+}
+
+async function togglePin() {
+  const f = current();
+  if (!f) return;
+  const u = await guard(backend.setPinned(f.id, !f.pinned));
+  if (u) upsert(u);
+  render();
+}
+
+async function duplicateCurrent(id = ui.currentId) {
+  if (!id) return;
+  const f = await guard(backend.duplicate(id));
+  if (!f) return;
+  upsert(f);
+  ui.filter = "active";
+  await selectFragment(f.id);
+}
+
+async function send(keep: boolean, id = ui.currentId) {
+  ui.sendMenuOpen = false;
+  if (!id) return;
+  await flushSave();
+  const f = ui.fragments.find((x) => x.id === id);
+  if (!f) return;
+  if (!renderLabels(f.body).trim()) {
+    toast("本文が空です", "error");
+    return;
+  }
+  const dest = ui.app.target?.displayName ?? "呼び出し元";
+  const u = await guard(backend.send(id, keep));
+  if (!u) return;
+  upsert(u);
+  if (!keep && ui.currentId === id) {
+    const n = nextActive(id);
+    if (n) await selectFragment(n.id, false);
+    else await newFragment();
+  }
+  render();
+  toast(keep ? `${dest} に送信しました（残しています）` : `${dest} に送信してアーカイブしました`);
+}
+
+async function selectionToFragment() {
+  const text = editor.getSelection();
+  if (!text.trim()) {
+    toast("選択範囲がありません");
+    return;
+  }
+  await newFragment(text, null, false);
+}
+
+async function loadWorkspace(focus = true) {
+  const ws = ui.app.currentWorkspaceId;
+  ui.fragments = ws ? ((await guard(backend.listFragments(ws))) ?? []) : [];
+  const keep = ui.fragments.find((f) => f.id === ui.currentId && f.status === "active");
+  const first = keep ?? ui.fragments.filter((f) => f.status === "active" && !f.pinned).sort((a, b) => b.updatedAt - a.updatedAt)[0];
+  ui.filter = "active";
+  if (first) await selectFragment(first.id, focus);
+  else if (ws) await newFragment();
+  else {
+    ui.currentId = null;
+    editor.setDoc("");
+    render();
+  }
+}
+
+async function switchWorkspace(id: string) {
+  ui.wsMenuOpen = false;
+  await flushSave();
+  await guard(backend.setCurrentWorkspace(id));
+  ui.app.currentWorkspaceId = id;
+  ui.currentId = null;
+  await loadWorkspace();
+}
+
+// ---- 描画：ヘッダー -----------------------------------------------------------
+
+function renderHeader() {
+  const ws = currentWs();
+  $("#list-toggle").setAttribute("aria-pressed", String(!ui.listHidden));
+  $("#ws-button").textContent = `${ws?.name ?? "ワークスペースを作成"} ▾`;
+  $("#repo-chips").replaceChildren(
+    ...(ws?.repos ?? []).map((r) => {
+      const st = ui.app.repoStatus.find((s) => s.repo === r.name && s.source === r.source);
+      const state = st?.state ?? "pending";
+      const title = state === "error" ? `取得に失敗: ${st?.message ?? ""}` : state === "ready" ? `${r.source}（${relativeTime(st?.indexedAt ?? 0)}に取得）` : `${r.source}（取得中）`;
+      return h("span", { class: `repo-pill mono state-${state}`, title }, r.name);
+    }),
+  );
+  const f = current();
+  const pin = $("#pin-button");
+  pin.hidden = !f;
+  pin.setAttribute("aria-pressed", String(!!f?.pinned));
+  pin.setAttribute("aria-label", f?.pinned ? "ピン留めを外す" : "ピン留め");
+  pin.title = f?.pinned ? "ピン留めを外す" : "ピン留め";
+  const arch = $("#archive-button");
+  arch.hidden = !f || f.status === "archived";
+  $("#expand-button").setAttribute("aria-label", ui.expanded ? "小さくする" : "広げる");
+  $("#expand-button").title = ui.expanded ? "小さくする" : "広げる";
+  renderTitle();
+  renderWsMenu();
+}
+
+function renderTitle() {
+  const f = current();
+  const input = $<HTMLInputElement>("#title-input");
+  if (document.activeElement === input) return;
+  input.disabled = !f;
+  input.value = f?.title ?? "";
+  input.placeholder = f ? f.suggestedTitle : "";
+}
+
+function renderWsMenu() {
+  const menu = $("#ws-menu");
+  menu.hidden = !ui.wsMenuOpen;
+  $("#ws-button").setAttribute("aria-expanded", String(ui.wsMenuOpen));
+  if (!ui.wsMenuOpen) return;
+  menu.replaceChildren(
+    ...ui.app.workspaces.map((w) =>
+      h(
+        "button",
+        { class: "menu-item" + (w.id === ui.app.currentWorkspaceId ? " on" : ""), role: "menuitem", onclick: () => switchWorkspace(w.id) },
+        [h("span", {}, w.name), h("span", { class: "muted mono" }, w.repos.map((r) => r.name).join(" · "))],
+      ),
+    ),
+    h("hr"),
+    h("button", { class: "menu-item", role: "menuitem", hidden: !currentWs(), onclick: () => openSettings(currentWs()) }, "このワークスペースを編集…"),
+    h("button", { class: "menu-item", role: "menuitem", onclick: () => openSettings(null) }, "新しいワークスペース…"),
+    h("button", { class: "menu-item", role: "menuitem", onclick: () => { ui.wsMenuOpen = false; renderWsMenu(); guard(backend.refreshRepos()); toast("リポジトリを取得しています"); } }, "リポジトリを今すぐ取得"),
+  );
+}
+
+// ---- 描画：一覧 ---------------------------------------------------------------
+
+/** 1行で詰めて表示できる短い断片か */
+function isShort(f: Fragment) {
+  const text = renderLabels(f.body).trim();
+  return !text.includes("\n") && text.length <= 48;
+}
+
+function leadToken(f: Fragment) {
+  const t = parseTokens(f.body.trim());
+  return t.length && t[0].from === 0 ? t[0].token : null;
+}
+
+function rowContent(f: Fragment) {
+  const lead = leadToken(f);
+  if (isShort(f)) {
+    return [
+      lead ? h("span", { class: "mono lead" }, lead.label) : null,
+      lead?.label === f.displayTitle ? null : h("span", { class: "row-title" }, f.displayTitle),
+    ];
+  }
+  const when = f.status === "archived" && f.lastSentAt ? `${relativeTime(f.lastSentAt)}に${f.lastSentTo ?? ""}へ送信` : relativeTime(f.updatedAt);
+  return [
+    h("span", { class: "row-title" }, f.displayTitle),
+    h("span", { class: "row-preview" }, `${when} · ${renderLabels(f.body).replace(/\s+/g, " ").trim()}`),
+  ];
+}
+
+function renderNav() {
+  const nav = $("#nav");
+  nav.hidden = ui.listHidden;
+  document.body.classList.toggle("list-hidden", ui.listHidden);
+  const active = ui.fragments.filter((f) => f.status === "active");
+  const pinned = active.filter((f) => f.pinned);
+  const working = active.filter((f) => !f.pinned).sort((a, b) => b.updatedAt - a.updatedAt);
+  const archived = ui.fragments.filter((f) => f.status === "archived").sort((a, b) => (b.lastSentAt ?? b.updatedAt) - (a.lastSentAt ?? a.updatedAt));
+
+  const head = h("div", { class: "nav-head" }, [
+    h("button", { class: "nav-search", type: "button", onclick: () => openSwitcher() }, [h("span", {}, "検索"), h("kbd", {}, "Ctrl+P")]),
+    h("button", { class: "icon-button", type: "button", "aria-label": "新しい断片（Ctrl+N）", title: "新しい断片（Ctrl+N）", onclick: () => newFragment() }, "＋"),
+  ]);
+
+  const item = (f: Fragment, withCheck: boolean) => {
+    const selected = f.id === ui.currentId;
+    const btn = h(
+      "button",
+      { class: "row-main" + (isShort(f) ? " short" : " long"), type: "button", onclick: () => selectFragment(f.id), "aria-current": selected ? "true" : undefined },
+      rowContent(f),
+    );
+    const parts: Node[] = [];
+    if (withCheck) {
+      parts.push(
+        h("input", {
+          type: "checkbox",
+          "aria-label": `「${f.displayTitle}」をアーカイブ`,
+          title: "チェックしてアーカイブ",
+          onchange: () => archive(f.id),
+        }),
+      );
+    }
+    parts.push(btn);
+    return h("div", { class: "row" + (selected ? " selected" : ""), "data-id": f.id }, parts);
+  };
+
+  const body = h("div", { class: "nav-body" });
+  if (ui.filter === "active") {
+    if (pinned.length) {
+      body.append(h("div", { class: "nav-section" }, "ピン留め"), ...pinned.map((f) => item(f, false)));
+    }
+    body.append(h("div", { class: "nav-section" }, `作業中 ${working.length}`), ...working.map((f) => item(f, true)));
+    if (!working.length) body.append(h("div", { class: "nav-empty" }, "作業中の断片はありません"));
+  } else {
+    body.append(h("div", { class: "nav-section" }, `アーカイブ ${archived.length}`), ...archived.map((f) => item(f, false)));
+    if (!archived.length) body.append(h("div", { class: "nav-empty" }, "アーカイブはまだありません"));
+  }
+  const foot = h(
+    "button",
+    {
+      class: "nav-filter",
+      type: "button",
+      "aria-pressed": String(ui.filter === "archived"),
+      onclick: () => {
+        ui.filter = ui.filter === "active" ? "archived" : "active";
+        renderNav();
+      },
+    },
+    ui.filter === "active" ? `アーカイブ ${archived.length}` : "← 作業中に戻る",
+  );
+  nav.replaceChildren(head, body, foot);
+}
+
+// ---- 描画：エディタ周り・フッター ---------------------------------------------
+
+function renderBanner() {
+  const f = current();
+  const banner = $("#banner");
+  if (!f || f.status !== "archived") {
+    banner.hidden = true;
+    return;
+  }
+  banner.hidden = false;
+  const sent = f.lastSentAt ? `${relativeTime(f.lastSentAt)}に${f.lastSentTo ?? ""}へ送信済み。` : "";
+  banner.replaceChildren(
+    h("span", {}, `アーカイブした断片です。${sent}`),
+    h("button", { type: "button", onclick: () => duplicateCurrent() }, "複製して使う"),
+    h("button", { type: "button", onclick: () => unarchive(f.id) }, "作業中に戻す"),
+  );
+}
+
+function renderFooter() {
+  const dest = ui.app.target?.displayName ?? "呼び出し元";
+  $("#dest").replaceChildren("送信先 ", h("strong", { title: ui.app.target?.title ?? "" }, dest), h("span", { class: "hide-narrow" }, " · Ctrl+Shift+Enter 残して送信"));
+  const menu = $("#send-menu");
+  menu.hidden = !ui.sendMenuOpen;
+  $("#send-more").setAttribute("aria-expanded", String(ui.sendMenuOpen));
+  const disabled = !current();
+  $<HTMLButtonElement>("#send-main").disabled = disabled;
+  $<HTMLButtonElement>("#send-more").disabled = disabled;
+}
+
+function render() {
+  renderHeader();
+  renderNav();
+  renderBanner();
+  renderFooter();
+}
+
+// ---- Ctrl+P：断片の切り替え ----------------------------------------------------
+
+interface SwitchItem {
+  section: string;
+  label: string;
+  sub: string;
+  mono?: string;
+  fragmentId?: string;
+  clip?: string;
+}
+
+const switcher = {
+  open: false,
+  filter: "active" as "active" | "archived",
+  query: "",
+  selected: 0,
+  items: [] as SwitchItem[],
+  clips: [] as string[],
+};
+
+async function openSwitcher() {
+  switcher.open = true;
+  switcher.query = "";
+  switcher.selected = 0;
+  switcher.filter = ui.filter;
+  switcher.clips = (await guard(backend.clipboardHistory())) ?? [];
+  renderSwitcher();
+  $<HTMLInputElement>("#switch-input").focus();
+}
+
+function closeSwitcher(focusEditor = true) {
+  switcher.open = false;
+  $("#switcher").hidden = true;
+  if (focusEditor) editor.focus();
+}
+
+function matches(q: string, ...texts: string[]) {
+  const hay = texts.join("\n").toLowerCase();
+  return q.split(/\s+/).filter(Boolean).every((t) => hay.includes(t.toLowerCase()));
+}
+
+function switchItems(): SwitchItem[] {
+  const q = switcher.query;
+  const items: SwitchItem[] = [];
+  const toItem = (section: string) => (f: Fragment): SwitchItem => {
+    const lead = isShort(f) ? leadToken(f) : null;
+    return {
+      section,
+      label: f.displayTitle,
+      mono: lead?.label,
+      sub: isShort(f) ? "" : `${relativeTime(f.updatedAt)} · ${renderLabels(f.body).replace(/\s+/g, " ").trim()}`,
+      fragmentId: f.id,
+    };
+  };
+  const fits = (f: Fragment) => matches(q, f.displayTitle, renderLabels(f.body));
+  if (switcher.filter === "active") {
+    for (const c of switcher.clips.filter((c) => matches(q, c)).slice(0, 3)) {
+      items.push({ section: "最近コピーしたもの", label: c.replace(/\s+/g, " ").trim(), sub: "", clip: c });
+    }
+    const active = ui.fragments.filter((f) => f.status === "active" && fits(f));
+    items.push(...active.filter((f) => f.pinned).map(toItem("ピン留め")));
+    items.push(...active.filter((f) => !f.pinned).sort((a, b) => b.updatedAt - a.updatedAt).map(toItem("作業中")));
+  } else {
+    items.push(
+      ...ui.fragments
+        .filter((f) => f.status === "archived" && fits(f))
+        .sort((a, b) => (b.lastSentAt ?? b.updatedAt) - (a.lastSentAt ?? a.updatedAt))
+        .map(toItem("アーカイブ")),
+    );
+  }
+  return items;
+}
+
+function renderSwitcher() {
+  const root = $("#switcher");
+  root.hidden = !switcher.open;
+  if (!switcher.open) return;
+  switcher.items = switchItems();
+  switcher.selected = Math.min(switcher.selected, Math.max(0, switcher.items.length - 1));
+  const pills = $("#switch-pills");
+  pills.replaceChildren(
+    ...(["active", "archived"] as const).map((k) =>
+      h(
+        "button",
+        {
+          type: "button",
+          class: "pill" + (switcher.filter === k ? " on" : ""),
+          tabindex: "-1",
+          onmousedown: (e: Event) => e.preventDefault(),
+          onclick: () => {
+            switcher.filter = k;
+            switcher.selected = 0;
+            renderSwitcher();
+          },
+        },
+        k === "active" ? "作業中" : "アーカイブ",
+      ),
+    ),
+  );
+  const list = $("#switch-list");
+  list.replaceChildren();
+  let section = "";
+  switcher.items.forEach((it, i) => {
+    if (it.section !== section) {
+      section = it.section;
+      list.append(h("div", { class: "at-section" }, section));
+    }
+    const sel = i === switcher.selected;
+    list.append(
+      h(
+        "div",
+        {
+          class: "switch-item" + (sel ? " selected" : "") + (it.clip ? " clip" : ""),
+          role: "option",
+          "aria-selected": String(sel),
+          onmousedown: (e: Event) => e.preventDefault(),
+          onmousemove: () => {
+            if (switcher.selected !== i) {
+              switcher.selected = i;
+              renderSwitcher();
+            }
+          },
+          onclick: () => {
+            switcher.selected = i;
+            openSwitchItem();
+          },
+        },
+        [
+          it.mono ? h("span", { class: "mono lead" }, it.mono) : null,
+          h("span", { class: it.clip ? "mono clip-text" : "switch-label" }, it.label),
+          it.sub ? h("span", { class: "switch-sub" }, it.sub) : null,
+          it.clip ? h("span", { class: "switch-action" }, "断片にする") : null,
+        ],
+      ),
+    );
+  });
+  if (!switcher.items.length) list.append(h("div", { class: "at-empty" }, "一致する断片はありません"));
+  list.querySelector(".selected")?.scrollIntoView({ block: "nearest" });
+}
+
+async function openSwitchItem() {
+  const it = switcher.items[switcher.selected];
+  if (!it) return;
+  closeSwitcher(false);
+  if (it.clip) {
+    await newFragment(it.clip, null, true);
+  } else if (it.fragmentId) {
+    ui.filter = switcher.filter;
+    await selectFragment(it.fragmentId);
+  }
+}
+
+function switcherKey(e: KeyboardEvent) {
+  const k = e.key;
+  if (k === "Escape") closeSwitcher();
+  else if (k === "ArrowDown") switcher.selected = Math.min(switcher.items.length - 1, switcher.selected + 1);
+  else if (k === "ArrowUp") switcher.selected = Math.max(0, switcher.selected - 1);
+  else if (k === "Tab") {
+    switcher.filter = switcher.filter === "active" ? "archived" : "active";
+    switcher.selected = 0;
+  } else if (k === "Enter" && e.ctrlKey) {
+    const it = switcher.items[switcher.selected];
+    closeSwitcher(false);
+    if (it?.fragmentId) send(e.shiftKey, it.fragmentId);
+  } else if (k === "Enter") openSwitchItem();
+  else if ((k === "n" || k === "N") && e.ctrlKey) {
+    closeSwitcher(false);
+    newFragment();
+  } else return;
+  e.preventDefault();
+  e.stopPropagation();
+  if (switcher.open) renderSwitcher();
+}
+
+// ---- ワークスペースの設定 -------------------------------------------------------
+
+function repoNameFromSource(source: string) {
+  const s = source.trim().replace(/[\\/]+$/, "");
+  const last = s.split(/[\\/:]/).pop() ?? s;
+  return last.replace(/\.git$/, "") || "repo";
+}
+
+function formatRepos(ws: Workspace) {
+  return ws.repos.map((r) => (r.name === repoNameFromSource(r.source) ? r.source : `${r.name} = ${r.source}`)).join("\n");
+}
+
+function parseRepos(text: string) {
+  return text
+    .split("\n")
+    .map((l) => l.trim())
+    .filter(Boolean)
+    .map((l) => {
+      const i = l.indexOf(" = ");
+      return i > 0 ? { name: l.slice(0, i).trim(), source: l.slice(i + 3).trim() } : { name: repoNameFromSource(l), source: l };
+    });
+}
+
+let editingWs: Workspace | null = null;
+
+function openSettings(ws: Workspace | null) {
+  ui.wsMenuOpen = false;
+  renderWsMenu();
+  editingWs = ws ? structuredClone(ws) : { id: crypto.randomUUID(), name: "", repos: [], skillDirs: [] };
+  fillSettings(editingWs, !ws);
+  const dlg = $<HTMLDialogElement>("#settings");
+  if (!dlg.open) dlg.showModal();
+  $<HTMLInputElement>("#ws-name").focus();
+}
+
+function fillSettings(ws: Workspace, isNew: boolean) {
+  $("#settings-title").textContent = isNew ? "新しいワークスペース" : "ワークスペースを編集";
+  $<HTMLInputElement>("#ws-name").value = ws.name;
+  $<HTMLTextAreaElement>("#ws-repos").value = formatRepos(ws);
+  $<HTMLTextAreaElement>("#ws-skills").value = ws.skillDirs.join("\n");
+  $("#ws-delete").hidden = isNew;
+  const st = $("#ws-status");
+  st.replaceChildren(
+    ...ws.repos.map((r) => {
+      const s = ui.app.repoStatus.find((x) => x.source === r.source);
+      const label = !s ? "未取得" : s.state === "ready" ? `取得済み（${relativeTime(s.indexedAt ?? 0)}）` : s.state === "error" ? `失敗：${s.message ?? ""}` : "取得中…";
+      return h("li", {}, [h("span", { class: "mono" }, r.name), " ", h("span", { class: `muted state-${s?.state ?? "pending"}` }, label)]);
+    }),
+  );
+}
+
+async function saveSettings(e: Event) {
+  e.preventDefault();
+  if (!editingWs) return;
+  const name = $<HTMLInputElement>("#ws-name").value.trim();
+  if (!name) {
+    toast("名前を入力してください", "error");
+    return;
+  }
+  const ws: Workspace = {
+    ...editingWs,
+    name,
+    repos: parseRepos($<HTMLTextAreaElement>("#ws-repos").value),
+    skillDirs: $<HTMLTextAreaElement>("#ws-skills").value.split("\n").map((s) => s.trim()).filter(Boolean),
+  };
+  const saved = await guard(backend.saveWorkspace(ws));
+  if (!saved) return;
+  $<HTMLDialogElement>("#settings").close();
+  ui.app = (await guard(backend.getState())) ?? ui.app;
+  await switchWorkspace(saved.id);
+  if (saved.repos.length) toast("リポジトリを取得しています。補完はしばらくすると使えます");
+}
+
+async function deleteWorkspace() {
+  if (!editingWs || !confirm(`「${editingWs.name}」を削除しますか？断片は残ります。`)) return;
+  await guard(backend.deleteWorkspace(editingWs.id));
+  $<HTMLDialogElement>("#settings").close();
+  ui.app = (await guard(backend.getState())) ?? ui.app;
+  const next = ui.app.workspaces[0];
+  if (next) await switchWorkspace(next.id);
+  else {
+    ui.app.currentWorkspaceId = null;
+    await loadWorkspace();
+  }
+}
+
+async function importWorkspace() {
+  const path = await guard(backend.pickCodeWorkspace());
+  if (!path) return;
+  const imported = await guard(backend.importCodeWorkspace(path));
+  if (!imported || !editingWs) return;
+  const merged: Workspace = {
+    ...editingWs,
+    name: $<HTMLInputElement>("#ws-name").value.trim() || imported.name,
+    repos: [...parseRepos($<HTMLTextAreaElement>("#ws-repos").value), ...imported.repos.filter((r) => !editingWs!.repos.some((x) => x.source === r.source))],
+  };
+  editingWs = merged;
+  fillSettings(merged, $("#ws-delete").hidden === true);
+}
+
+// ---- キー操作 ---------------------------------------------------------------
+
+function onKey(e: KeyboardEvent) {
+  if (switcher.open) return switcherKey(e);
+  if ($<HTMLDialogElement>("#settings").open) return;
+  const ctrl = e.ctrlKey || e.metaKey;
+  const key = e.key.toLowerCase();
+  if (ctrl && e.key === "Enter") {
+    e.preventDefault();
+    send(e.shiftKey);
+  } else if (ctrl && key === "p") {
+    e.preventDefault();
+    openSwitcher();
+  } else if (ctrl && key === "n") {
+    e.preventDefault();
+    newFragment();
+  } else if (ctrl && key === "b") {
+    e.preventDefault();
+    ui.listHidden = !ui.listHidden;
+    render();
+  } else if (ctrl && e.shiftKey && key === "s") {
+    e.preventDefault();
+    selectionToFragment();
+  } else if (e.key === "Escape") {
+    if (editor.popupOpen()) return;
+    if (ui.wsMenuOpen || ui.sendMenuOpen) {
+      ui.wsMenuOpen = ui.sendMenuOpen = false;
+      render();
+    } else if (document.activeElement === $("#title-input")) {
+      return;
+    } else {
+      e.preventDefault();
+      flushSave().then(() => backend.hideWindow());
+    }
+  }
+}
+
+// ---- 組み立て ---------------------------------------------------------------
+
+function shell() {
+  document.body.innerHTML = `
+  <div id="app">
+    <header id="header" data-tauri-drag-region>
+      <button id="list-toggle" class="icon-button" type="button" aria-label="断片の一覧（Ctrl+B）" title="断片の一覧（Ctrl+B）">☰</button>
+      <div class="ws-wrap">
+        <button id="ws-button" class="ws-button" type="button" aria-haspopup="menu"></button>
+        <div id="ws-menu" class="menu" role="menu" hidden></div>
+      </div>
+      <span id="repo-chips" class="repo-chips"></span>
+      <span class="slash" aria-hidden="true">/</span>
+      <input id="title-input" class="title-input" type="text" aria-label="タイトル（Enter で確定）" title="Enter でタイトルを確定" />
+      <button id="pin-button" class="icon-button" type="button"></button>
+      <button id="archive-button" class="icon-button text" type="button" title="アーカイブ">アーカイブ</button>
+      <button id="expand-button" class="icon-button" type="button">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7"></path></svg>
+      </button>
+    </header>
+    <div id="main">
+      <nav id="nav" aria-label="断片の一覧"></nav>
+      <section id="pane">
+        <div id="banner" class="banner" hidden></div>
+        <div id="editor"></div>
+      </section>
+    </div>
+    <footer id="footer">
+      <span id="dest" class="dest"></span>
+      <span class="send-wrap">
+        <button id="send-main" class="send-main" type="button">送信してアーカイブ <span class="kbd-hint">Ctrl+Enter</span></button>
+        <button id="send-more" class="send-more" type="button" aria-label="送信オプション" aria-haspopup="menu">▾</button>
+        <div id="send-menu" class="menu up" role="menu" hidden>
+          <button class="menu-item" role="menuitem" id="send-archive" type="button"><span>送信してアーカイブ</span><kbd>Ctrl+Enter</kbd></button>
+          <button class="menu-item" role="menuitem" id="send-keep" type="button"><span>残して送信</span><kbd>Ctrl+Shift+Enter</kbd></button>
+        </div>
+      </span>
+    </footer>
+    <div id="switcher" class="switcher" hidden>
+      <div class="switch-backdrop"></div>
+      <div class="switch-panel" role="dialog" aria-label="断片を切り替え">
+        <label class="switch-search">
+          <input id="switch-input" type="text" placeholder="断片を検索…" aria-label="断片を検索" autocomplete="off" />
+          <span id="switch-pills" class="pills"></span>
+        </label>
+        <div id="switch-list" class="switch-list" role="listbox"></div>
+        <div class="at-foot"><span>Enter 開く</span><span>Ctrl+Enter そのまま送信</span><span>Ctrl+N 新規</span><span>Tab フィルタ</span></div>
+      </div>
+    </div>
+    <dialog id="settings">
+      <form id="settings-form" method="dialog">
+        <h2 id="settings-title"></h2>
+        <label>名前<input id="ws-name" type="text" required /></label>
+        <label>リポジトリ<span class="hint">1行に1つ。ローカルのパスか URL。「名前 = パス」で表示名を変えられます</span>
+          <textarea id="ws-repos" rows="5" spellcheck="false" placeholder="C:\\src\\api&#10;https://github.com/acme/web.git"></textarea></label>
+        <ul id="ws-status" class="ws-status"></ul>
+        <label>追加のスキルディレクトリ<span class="hint">~/.claude/skills は常に読みます</span>
+          <textarea id="ws-skills" rows="2" spellcheck="false"></textarea></label>
+        <div class="dialog-actions">
+          <button id="ws-import" type="button">.code-workspace から取り込む</button>
+          <span class="spacer"></span>
+          <button id="ws-delete" type="button" class="danger">削除</button>
+          <button id="ws-cancel" type="button">キャンセル</button>
+          <button type="submit" class="primary">保存</button>
+        </div>
+      </form>
+    </dialog>
+    <div id="toasts" aria-live="polite"></div>
+  </div>`;
+  $("#pin-button").append(pinSvg(16));
+}
+
+function wire() {
+  $("#list-toggle").onclick = () => {
+    ui.listHidden = !ui.listHidden;
+    render();
+  };
+  $("#ws-button").onclick = () => {
+    ui.wsMenuOpen = !ui.wsMenuOpen;
+    renderWsMenu();
+  };
+  $("#pin-button").onclick = togglePin;
+  $("#archive-button").onclick = () => ui.currentId && archive(ui.currentId);
+  $("#expand-button").onclick = async () => {
+    ui.expanded = !ui.expanded;
+    document.body.classList.toggle("expanded", ui.expanded);
+    await guard(backend.setExpanded(ui.expanded));
+    renderHeader();
+  };
+  const title = $<HTMLInputElement>("#title-input");
+  const commitTitle = async () => {
+    const f = current();
+    if (!f) return;
+    const value = title.value.trim() || f.suggestedTitle;
+    if (value === f.title) return;
+    const u = await guard(backend.setTitle(f.id, value));
+    if (u) upsert(u);
+    renderNav();
+  };
+  title.addEventListener("keydown", (e) => {
+    if (e.key === "Enter" && !e.ctrlKey) {
+      e.preventDefault();
+      commitTitle().then(() => {
+        renderTitle();
+        editor.focus();
+      });
+    } else if (e.key === "Escape") {
+      e.preventDefault();
+      title.value = current()?.title ?? "";
+      editor.focus();
+    }
+  });
+  title.addEventListener("blur", () => {
+    if (title.value.trim() && title.value.trim() !== current()?.title) commitTitle();
+    setTimeout(renderTitle, 0);
+  });
+  $("#send-main").onclick = () => send(false);
+  $("#send-more").onclick = () => {
+    ui.sendMenuOpen = !ui.sendMenuOpen;
+    renderFooter();
+  };
+  $("#send-archive").onclick = () => send(false);
+  $("#send-keep").onclick = () => send(true);
+  document.addEventListener("mousedown", (e) => {
+    const t = e.target as Node;
+    if (ui.wsMenuOpen && !$(".ws-wrap").contains(t)) {
+      ui.wsMenuOpen = false;
+      renderWsMenu();
+    }
+    if (ui.sendMenuOpen && !$(".send-wrap").contains(t)) {
+      ui.sendMenuOpen = false;
+      renderFooter();
+    }
+  });
+  const sw = $<HTMLInputElement>("#switch-input");
+  sw.addEventListener("input", () => {
+    switcher.query = sw.value;
+    switcher.selected = 0;
+    renderSwitcher();
+  });
+  $(".switch-backdrop").onclick = () => closeSwitcher();
+  $("#settings-form").addEventListener("submit", saveSettings);
+  $("#ws-cancel").onclick = () => $<HTMLDialogElement>("#settings").close();
+  $("#ws-delete").onclick = deleteWorkspace;
+  $("#ws-import").onclick = importWorkspace;
+  document.addEventListener("keydown", onKey, true);
+}
+
+async function onSummoned(s: AppState) {
+  const wsChanged = s.currentWorkspaceId !== ui.app.currentWorkspaceId;
+  ui.app = s;
+  if (switcher.open) closeSwitcher(false);
+  if ($<HTMLDialogElement>("#settings").open) return render();
+  if (wsChanged) await loadWorkspace();
+  else {
+    render();
+    editor.focus();
+  }
+}
+
+function onIndexUpdated(st: RepoStatus[]) {
+  ui.app.repoStatus = st;
+  renderHeader();
+  const failed = st.filter((s) => s.state === "error");
+  if (failed.length) console.warn("取得に失敗したリポジトリ", failed);
+}
+
+async function main() {
+  shell();
+  backend = await createBackend();
+  document.body.classList.toggle("in-browser", !inTauri);
+  editor = createEditor($("#editor"), {
+    backend,
+    workspaceId: () => ui.app.currentWorkspaceId,
+    onChange: scheduleSave,
+    onSaveAsFragment: (body, title) => newFragment(body, title, false),
+    syncing,
+  });
+  wire();
+  backend.onSummoned(onSummoned);
+  backend.onIndexUpdated(onIndexUpdated);
+  ui.app = await backend.getState();
+  await loadWorkspace();
+  if (!ui.app.workspaces.length) openSettings(null);
+}
+
+main();

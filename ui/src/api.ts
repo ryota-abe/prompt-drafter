@@ -1,0 +1,155 @@
+// バックエンド（Tauri の Rust 側）との境界。
+// Tauri の外（ブラウザでの開発・E2E）では mock.ts の実装に切り替える。
+
+export type Status = "active" | "archived";
+export type Kind = "branch" | "commit" | "file" | "skill" | "fragment";
+
+export interface RepoSpec {
+  name: string;
+  source: string;
+}
+
+export interface Workspace {
+  id: string;
+  name: string;
+  repos: RepoSpec[];
+  skillDirs: string[];
+}
+
+export interface Fragment {
+  id: string;
+  workspaceId: string;
+  title: string | null;
+  body: string;
+  status: Status;
+  pinned: boolean;
+  createdAt: number;
+  updatedAt: number;
+  lastUsedAt: number | null;
+  lastSentAt: number | null;
+  lastSentTo: string | null;
+  /** 確定済みタイトル、なければ提案 */
+  displayTitle: string;
+  suggestedTitle: string;
+}
+
+export interface Candidate {
+  kind: Kind;
+  section: string;
+  label: string;
+  detail: string | null;
+  repo: string | null;
+  time: number | null;
+  insert: string;
+  labelHighlights: [number, number][];
+  detailHighlights: [number, number][];
+  fragmentId: string | null;
+  pinned: boolean;
+  suggestedTitle: string | null;
+}
+
+export interface TargetWindow {
+  handle: number;
+  title: string;
+  app: string;
+  displayName: string;
+}
+
+export interface RepoStatus {
+  repo: string;
+  source: string;
+  state: "pending" | "syncing" | "ready" | "error";
+  message: string | null;
+  indexedAt: number | null;
+}
+
+export interface AppState {
+  workspaces: Workspace[];
+  currentWorkspaceId: string | null;
+  target: TargetWindow | null;
+  repoStatus: RepoStatus[];
+}
+
+export interface Backend {
+  getState(): Promise<AppState>;
+  setCurrentWorkspace(id: string): Promise<void>;
+  saveWorkspace(ws: Workspace): Promise<Workspace>;
+  deleteWorkspace(id: string): Promise<void>;
+  importCodeWorkspace(path: string): Promise<Workspace>;
+  pickCodeWorkspace(): Promise<string | null>;
+
+  listFragments(workspaceId: string): Promise<Fragment[]>;
+  createFragment(workspaceId: string, body: string, title: string | null): Promise<Fragment>;
+  updateBody(id: string, body: string): Promise<Fragment>;
+  setTitle(id: string, title: string | null): Promise<Fragment>;
+  setPinned(id: string, pinned: boolean): Promise<Fragment>;
+  setStatus(id: string, status: Status): Promise<Fragment>;
+  duplicate(id: string): Promise<Fragment>;
+  deleteFragment(id: string): Promise<void>;
+
+  complete(workspaceId: string, kind: Kind | null, query: string): Promise<Candidate[]>;
+  touchRef(workspaceId: string, token: string): Promise<void>;
+  touchFragment(id: string): Promise<void>;
+
+  /** 呼び出し元のウィンドウに貼り付ける。keep=false ならアーカイブする */
+  send(id: string, keep: boolean): Promise<Fragment>;
+  clipboardHistory(): Promise<string[]>;
+  refreshRepos(): Promise<void>;
+  hideWindow(): Promise<void>;
+  setExpanded(expanded: boolean): Promise<void>;
+
+  /** バックエンドからの通知 */
+  onSummoned(cb: (s: AppState) => void): void;
+  onIndexUpdated(cb: (s: RepoStatus[]) => void): void;
+}
+
+export const inTauri = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
+
+async function tauriBackend(): Promise<Backend> {
+  const { invoke } = await import("@tauri-apps/api/core");
+  const { listen } = await import("@tauri-apps/api/event");
+  const { getCurrentWindow, LogicalSize } = await import("@tauri-apps/api/window");
+  return {
+    getState: () => invoke("get_state"),
+    setCurrentWorkspace: (id) => invoke("set_current_workspace", { id }),
+    saveWorkspace: (workspace) => invoke("save_workspace", { workspace }),
+    deleteWorkspace: (id) => invoke("delete_workspace", { id }),
+    importCodeWorkspace: (path) => invoke("import_code_workspace", { path }),
+    async pickCodeWorkspace() {
+      const { open } = await import("@tauri-apps/plugin-dialog");
+      const r = await open({ filters: [{ name: "Code Workspace", extensions: ["code-workspace"] }] });
+      return typeof r === "string" ? r : null;
+    },
+    listFragments: (workspaceId) => invoke("list_fragments", { workspaceId }),
+    createFragment: (workspaceId, body, title) => invoke("create_fragment", { workspaceId, body, title }),
+    updateBody: (id, body) => invoke("update_body", { id, body }),
+    setTitle: (id, title) => invoke("set_title", { id, title }),
+    setPinned: (id, pinned) => invoke("set_pinned", { id, pinned }),
+    setStatus: (id, status) => invoke("set_status", { id, status }),
+    duplicate: (id) => invoke("duplicate", { id }),
+    deleteFragment: (id) => invoke("delete_fragment", { id }),
+    complete: (workspaceId, kind, query) => invoke("complete", { workspaceId, kind, query }),
+    touchRef: (workspaceId, token) => invoke("touch_ref", { workspaceId, token }),
+    touchFragment: (id) => invoke("touch_fragment", { id }),
+    send: (id, keep) => invoke("send", { id, keep }),
+    clipboardHistory: () => invoke("clipboard_history"),
+    refreshRepos: () => invoke("refresh_repos"),
+    hideWindow: () => invoke("hide_window"),
+    async setExpanded(expanded) {
+      const w = getCurrentWindow();
+      await w.setSize(expanded ? new LogicalSize(1100, 720) : new LogicalSize(640, 420));
+    },
+    onSummoned(cb) {
+      listen<AppState>("summoned", (e) => cb(e.payload));
+    },
+    onIndexUpdated(cb) {
+      listen<RepoStatus[]>("index-updated", (e) => cb(e.payload));
+    },
+  };
+}
+
+export async function createBackend(): Promise<Backend> {
+  if (inTauri) return tauriBackend();
+  const { mockBackend } = await import("./mock");
+  return mockBackend();
+}
