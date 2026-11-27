@@ -296,13 +296,44 @@ fn register_hotkey(app: &tauri::App) {
     }
 }
 
+/// ポータブル版の目印。exe と同じフォルダーにこのファイルか `data` フォルダーがあれば、
+/// データ（断片の DB、リポジトリのクローン、WebView のプロファイル）を `data` に置く。
+const PORTABLE_MARKER: &str = "portable.txt";
+
+/// ポータブル版ならデータの置き場所を返す。
+pub fn portable_data_dir(exe_dir: &Path) -> Option<std::path::PathBuf> {
+    let data = exe_dir.join("data");
+    (exe_dir.join(PORTABLE_MARKER).is_file() || data.is_dir()).then_some(data)
+}
+
+/// メインウィンドウを作る。ポータブル版では WebView のプロファイルも `data` に置き、
+/// `%LOCALAPPDATA%` に何も残さないようにする。
+fn create_main_window(app: &tauri::App, portable: Option<&Path>) -> tauri::Result<()> {
+    let Some(config) = app.config().app.windows.iter().find(|w| w.label == "main").cloned() else {
+        return Ok(());
+    };
+    let mut builder = tauri::WebviewWindowBuilder::from_config(app.handle(), &config)?;
+    if let Some(dir) = portable {
+        builder = builder.data_directory(dir.join("webview"));
+    }
+    builder.build()?;
+    Ok(())
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .setup(|app| {
-            let data_dir = app.path().app_data_dir()?;
+            let portable = std::env::current_exe()
+                .ok()
+                .and_then(|exe| exe.parent().and_then(portable_data_dir));
+            let data_dir = match &portable {
+                Some(dir) => dir.clone(),
+                None => app.path().app_data_dir()?,
+            };
+            create_main_window(app, portable.as_deref())?;
             let state = App::open(&data_dir, drafter_os::default_platform())?;
             app.manage(state);
             setup_tray(app)?;
@@ -357,4 +388,21 @@ pub fn run() {
         ])
         .run(tauri::generate_context!())
         .expect("アプリを起動できませんでした");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn detects_portable_mode() {
+        let tmp = tempfile::tempdir().unwrap();
+        assert_eq!(portable_data_dir(tmp.path()), None);
+        std::fs::write(tmp.path().join(PORTABLE_MARKER), "").unwrap();
+        assert_eq!(portable_data_dir(tmp.path()), Some(tmp.path().join("data")));
+
+        let tmp2 = tempfile::tempdir().unwrap();
+        std::fs::create_dir(tmp2.path().join("data")).unwrap();
+        assert_eq!(portable_data_dir(tmp2.path()), Some(tmp2.path().join("data")));
+    }
 }

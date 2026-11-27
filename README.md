@@ -44,6 +44,19 @@ AI に送る前のプロンプトを、Git の参照（ブランチ、コミッ�
 
 ホットキーは設定 DB の `kv` テーブルの `hotkey`（例: `Ctrl+Shift+Space`）で変えられる（設定画面は未実装）。
 
+## ポータブル版
+
+インストールせずに使える版。CI の成果物 `prompt-drafter-portable`（ZIP）を展開し、
+`prompt-drafter.exe` を起動する。
+
+- exe と同じフォルダーに `portable.txt`（または `data` フォルダー）があると、ポータブル版として動く。
+  データ（断片の DB、リポジトリのクローン、WebView のプロファイル）はすべて同じフォルダーの `data\` に置き、
+  `%APPDATA%` や `%LOCALAPPDATA%` には書かない。
+- `portable.txt` を消すと、インストール版と同じく `%APPDATA%\dev.prompt-drafter.app\` を使う。
+- 必要なもの：Microsoft Edge WebView2 ランタイム（Windows 10/11 には通常入っている）と Git。
+- フォルダーごと別の PC にコピーすれば同じ状態で使える。ただしワークスペースに登録したローカルの
+  リポジトリのパスは PC ごとに違うことがあるので、その場合は登録し直す。
+
 ## 構成
 
 ```
@@ -66,7 +79,7 @@ e2e/run.mjs           モックのバックエンドでの UI の E2E
 - 本文はプレーンテキストで保存し、参照は `@[ラベル](種類://リポジトリ/完全な値)` というトークンで埋め込む。
   エディタではチップとして表示し、送信時はラベル（短い SHA、ファイル名など）に展開する。
   完全な値（フル SHA、リポジトリ内パス）を持っているので、フルパスへの展開（`RenderMode::FullPaths`）もできる。
-- データは `%APPDATA%\dev.prompt-drafter.app\`（`drafter.sqlite3` と `repos\`）に置く。
+- データは `%APPDATA%\dev.prompt-drafter.app\`（`drafter.sqlite3` と `repos\`）に置く。ポータブル版では exe の隣の `data\`。
 
 ## 開発
 

@@ -46,6 +46,18 @@ jobs:
       - run: cargo test --workspace
       - name: インストーラーを作る
         run: npx tauri build
+      - name: ポータブル版の ZIP を作る
+        shell: pwsh
+        run: |
+          $dir = "portable/prompt-drafter"
+          New-Item -ItemType Directory -Force -Path $dir | Out-Null
+          Copy-Item target/release/prompt-drafter.exe $dir/
+          Copy-Item src-tauri/portable.txt $dir/
+          Compress-Archive -Path $dir -DestinationPath portable/prompt-drafter-portable.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: prompt-drafter-portable
+          path: portable/prompt-drafter-portable.zip
       - uses: actions/upload-artifact@v4
         with:
           name: prompt-drafter-windows

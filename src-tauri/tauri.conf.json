@@ -14,6 +14,7 @@
     "windows": [
       {
         "label": "main",
+        "create": false,
         "title": "プロンプト下書き",
         "width": 640,
         "height": 420,
