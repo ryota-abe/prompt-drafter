@@ -284,9 +284,9 @@ mod tests {
         assert_eq!(ws.name, "決済");
         assert_eq!(ws.repos.len(), 2);
         assert_eq!(ws.repos[0].name, "api");
-        assert_eq!(ws.repos[0].source, "/work/api");
+        assert_eq!(Path::new(&ws.repos[0].source), Path::new("/work/api"));
         assert_eq!(ws.repos[1].name, "frontend");
-        assert_eq!(ws.repos[1].source, "/work/ws/web");
+        assert_eq!(Path::new(&ws.repos[1].source), Path::new("/work/ws/web"));
     }
 
     #[test]
