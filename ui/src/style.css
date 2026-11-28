@@ -162,9 +162,6 @@ mark {
   text-overflow: ellipsis;
   height: 32px;
 }
-.slash {
-  color: var(--line-strong);
-}
 .repo-chips {
   display: none;
   gap: 4px;
@@ -187,30 +184,11 @@ body.expanded .repo-chips {
 .repo-pill.state-error {
   color: var(--danger);
 }
-.title-input {
+/* ヘッダーの空き。ここを掴んでウィンドウを動かす（data-tauri-drag-region は子要素には効かない） */
+.drag-spacer {
   flex: 1;
-  min-width: 0;
-  border: none;
-  background: transparent;
-  font-family: inherit;
-  font-size: 13px;
-  font-weight: 700;
-  color: var(--text);
-  padding: 4px 6px;
-  border-radius: 6px;
-  height: 30px;
-}
-.title-input::placeholder {
-  color: var(--muted);
-  font-weight: 700;
-  opacity: 0.8;
-}
-.title-input:hover {
-  background: var(--panel-2);
-}
-.title-input:focus {
-  background: var(--bg);
-  outline: 1px solid var(--line-strong);
+  align-self: stretch;
+  min-width: 24px;
 }
 
 /* ---- メニュー ---- */
@@ -466,6 +444,9 @@ body.expanded #nav {
 }
 #editor .cm-cursor {
   border-left: 2px solid var(--accent);
+}
+#editor .cm-title-line {
+  font-weight: 700;
 }
 #editor .cm-placeholder {
   color: var(--muted);
