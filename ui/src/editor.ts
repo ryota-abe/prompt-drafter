@@ -1,6 +1,6 @@
 // CodeMirror 6 のエディタ。参照トークンをチップで表示し、`@` で補完する。
 
-import { Compartment, EditorSelection, EditorState, Prec, type Text, Transaction } from "@codemirror/state";
+import { Compartment, EditorSelection, EditorState, Prec, StateField, type Text, Transaction } from "@codemirror/state";
 import {
   Decoration,
   type DecorationSet,
@@ -17,7 +17,24 @@ import { defaultKeymap, history, historyKeymap } from "@codemirror/commands";
 import { Vim, getCM, vim } from "@replit/codemirror-vim";
 import type { Backend, Candidate, Kind } from "./api";
 import { KIND_NAMES, type RefToken, TOKEN_RE, decodeTokenText } from "./tokens";
-import { h, highlight, relativeTime } from "./dom";
+import { h, highlight, pinSvg, timeEl } from "./dom";
+
+// ---- タイトル行 ---------------------------------------------------------------
+
+// コミットメッセージと同じく、空行を除いた1行目をタイトルとして扱う。見出しとわかるよう太字にする。
+function titleDecorations(doc: Text): DecorationSet {
+  for (let i = 1; i <= doc.lines; i++) {
+    const line = doc.line(i);
+    if (line.text.trim()) return Decoration.set([Decoration.line({ class: "cm-title-line" }).range(line.from)]);
+  }
+  return Decoration.none;
+}
+
+const titleLine = StateField.define<DecorationSet>({
+  create: (state) => titleDecorations(state.doc),
+  update: (deco, tr) => (tr.docChanged ? titleDecorations(tr.state.doc) : deco),
+  provide: (f) => EditorView.decorations.from(f),
+});
 
 // ---- チップ -----------------------------------------------------------------
 
@@ -100,7 +117,7 @@ export interface EditorOptions {
   workspaceId: () => string | null;
   onChange: (doc: string) => void;
   /** Shift+Enter：挿入と同時に断片としても保存する */
-  onSaveAsFragment: (body: string, title: string | null) => void;
+  onSaveAsFragment: (body: string) => void;
   /** 取得中のリポジトリがあるか（候補が空のときの表示用） */
   syncing: () => boolean;
   /** Vim のモードが変わった（Vim を切ったときは null） */
@@ -359,7 +376,7 @@ class AtPopup {
     const ws = this.opts.workspaceId();
     if (item.fragmentId) this.opts.backend.touchFragment(item.fragmentId);
     else if (ws) this.opts.backend.touchRef(ws, item.insert);
-    if (alsoSave && item.kind !== "fragment") this.opts.onSaveAsFragment(item.insert, item.suggestedTitle);
+    if (alsoSave && item.kind !== "fragment") this.opts.onSaveAsFragment(item.insert);
   }
 
   render() {
@@ -411,7 +428,7 @@ class AtPopup {
     children.push(h("span", { class: "at-label" + (mono ? " mono" : "") }, highlight(it.label, it.labelHighlights)));
     if (it.detail) children.push(h("span", { class: "at-detail" }, highlight(it.detail, it.detailHighlights)));
     else children.push(h("span", { class: "at-detail" }));
-    if (it.time) children.push(h("span", { class: "at-time" }, relativeTime(it.time * 1000)));
+    if (it.time) children.push(timeEl(it.time * 1000, { class: "at-time" }));
     if (it.repo) children.push(h("span", { class: "repo-pill mono" }, it.repo));
     const row = h(
       "div",
@@ -464,22 +481,6 @@ class AtPopup {
   destroy() {
     this.dom.remove();
   }
-}
-
-export function pinSvg(size = 16) {
-  const ns = "http://www.w3.org/2000/svg";
-  const svg = document.createElementNS(ns, "svg");
-  svg.setAttribute("width", String(size));
-  svg.setAttribute("height", String(size));
-  svg.setAttribute("viewBox", "0 0 24 24");
-  svg.setAttribute("fill", "none");
-  svg.setAttribute("stroke", "currentColor");
-  svg.setAttribute("stroke-width", "2");
-  svg.setAttribute("aria-hidden", "true");
-  const p = document.createElementNS(ns, "path");
-  p.setAttribute("d", "M12 17v5M5 17h14l-2-4V5H7v8z");
-  svg.append(p);
-  return svg;
 }
 
 export interface DraftEditor {
@@ -566,7 +567,8 @@ export function createEditor(parent: HTMLElement, opts: EditorOptions): DraftEdi
     vimSlot.of(vimExt()),
     keymap.of([...defaultKeymap.filter((b) => b.key !== "Mod-Enter"), ...historyKeymap]),
     EditorView.lineWrapping,
-    placeholder("ここにプロンプトを書く。@ で参照・断片を挿入"),
+    placeholder("1行目がタイトルになります。@ で参照・断片を挿入"),
+    titleLine,
     chips,
     at,
     EditorView.updateListener.of((u) => {

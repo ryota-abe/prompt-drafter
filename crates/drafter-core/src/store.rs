@@ -37,8 +37,6 @@ impl Status {
 pub struct Fragment {
     pub id: String,
     pub workspace_id: String,
-    /// 確定したタイトル。未確定なら `None`（表示には提案を使う）。
-    pub title: Option<String>,
     pub body: String,
     pub status: Status,
     pub pinned: bool,
@@ -74,6 +72,7 @@ CREATE TABLE IF NOT EXISTS workspaces (
 CREATE TABLE IF NOT EXISTS fragments (
     id TEXT PRIMARY KEY,
     workspace_id TEXT NOT NULL,
+    -- 使っていない（タイトルは本文の1行目から作る）。以前の版との互換のために残している
     title TEXT,
     body TEXT NOT NULL,
     status TEXT NOT NULL,
@@ -106,21 +105,20 @@ CREATE TABLE IF NOT EXISTS kv (
 );
 "#;
 
-const FRAGMENT_COLS: &str = "id, workspace_id, title, body, status, pinned, created_at, updated_at, last_used_at, last_sent_at, last_sent_to";
+const FRAGMENT_COLS: &str = "id, workspace_id, body, status, pinned, created_at, updated_at, last_used_at, last_sent_at, last_sent_to";
 
 fn row_to_fragment(r: &Row) -> rusqlite::Result<Fragment> {
     Ok(Fragment {
         id: r.get(0)?,
         workspace_id: r.get(1)?,
-        title: r.get(2)?,
-        body: r.get(3)?,
-        status: Status::parse(&r.get::<_, String>(4)?),
-        pinned: r.get::<_, i64>(5)? != 0,
-        created_at: r.get(6)?,
-        updated_at: r.get(7)?,
-        last_used_at: r.get(8)?,
-        last_sent_at: r.get(9)?,
-        last_sent_to: r.get(10)?,
+        body: r.get(2)?,
+        status: Status::parse(&r.get::<_, String>(3)?),
+        pinned: r.get::<_, i64>(4)? != 0,
+        created_at: r.get(5)?,
+        updated_at: r.get(6)?,
+        last_used_at: r.get(7)?,
+        last_sent_at: r.get(8)?,
+        last_sent_to: r.get(9)?,
     })
 }
 
@@ -200,12 +198,11 @@ impl Store {
 
     // ---- 断片 -------------------------------------------------------------
 
-    pub fn create_fragment(&self, workspace_id: &str, body: &str, title: Option<&str>) -> Result<Fragment> {
+    pub fn create_fragment(&self, workspace_id: &str, body: &str) -> Result<Fragment> {
         let now = now_ms();
         let f = Fragment {
             id: uuid::Uuid::new_v4().to_string(),
             workspace_id: workspace_id.to_string(),
-            title: title.map(str::to_string),
             body: body.to_string(),
             status: Status::Active,
             pinned: false,
@@ -216,9 +213,9 @@ impl Store {
             last_sent_to: None,
         };
         self.conn.execute(
-            &format!("INSERT INTO fragments({FRAGMENT_COLS}) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)"),
+            &format!("INSERT INTO fragments({FRAGMENT_COLS}) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)"),
             params![
-                f.id, f.workspace_id, f.title, f.body, f.status.as_str(), f.pinned as i64,
+                f.id, f.workspace_id, f.body, f.status.as_str(), f.pinned as i64,
                 f.created_at, f.updated_at, f.last_used_at, f.last_sent_at, f.last_sent_to
             ],
         )?;
@@ -256,15 +253,6 @@ impl Store {
         self.get_fragment(id)
     }
 
-    pub fn set_title(&self, id: &str, title: Option<&str>) -> Result<Fragment> {
-        let title = title.map(str::trim).filter(|t| !t.is_empty());
-        self.conn.execute(
-            "UPDATE fragments SET title = ?2, updated_at = ?3 WHERE id = ?1",
-            params![id, title, now_ms()],
-        )?;
-        self.get_fragment(id)
-    }
-
     pub fn set_pinned(&self, id: &str, pinned: bool) -> Result<Fragment> {
         self.conn.execute(
             "UPDATE fragments SET pinned = ?2 WHERE id = ?1",
@@ -292,7 +280,7 @@ impl Store {
     /// アーカイブした断片などを、作業中の新しい断片として複製する。
     pub fn duplicate(&self, id: &str) -> Result<Fragment> {
         let src = self.get_fragment(id)?;
-        self.create_fragment(&src.workspace_id, &src.body, src.title.as_deref())
+        self.create_fragment(&src.workspace_id, &src.body)
     }
 
     pub fn delete_fragment(&self, id: &str) -> Result<()> {
@@ -363,9 +351,9 @@ mod tests {
     #[test]
     fn fragment_lifecycle() {
         let s = Store::open_in_memory().unwrap();
-        let a = s.create_fragment("ws", "本文A", None).unwrap();
-        let b = s.create_fragment("ws", "本文B", Some("B")).unwrap();
-        s.create_fragment("other", "別", None).unwrap();
+        let a = s.create_fragment("ws", "本文A").unwrap();
+        let b = s.create_fragment("ws", "本文B").unwrap();
+        s.create_fragment("other", "別").unwrap();
 
         s.set_pinned(&a.id, true).unwrap();
         let list = s.list_fragments("ws", Some(Status::Active)).unwrap();
@@ -383,9 +371,6 @@ mod tests {
         let dup = s.duplicate(&b.id).unwrap();
         assert_eq!(dup.status, Status::Active);
         assert_eq!(dup.body, "本文B");
-        assert_eq!(dup.title.as_deref(), Some("B"));
-
-        assert_eq!(s.set_title(&a.id, Some("  ")).unwrap().title, None);
     }
 
     #[test]

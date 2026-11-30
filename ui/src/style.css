@@ -129,10 +129,6 @@ mark {
   justify-content: center;
   flex: none;
 }
-.icon-button.text {
-  font-size: 11px;
-  padding: 0 8px;
-}
 .icon-button:hover,
 .ws-button:hover {
   background: var(--panel-2);
@@ -164,9 +160,6 @@ mark {
   text-overflow: ellipsis;
   height: 32px;
 }
-.slash {
-  color: var(--line-strong);
-}
 .repo-chips {
   display: none;
   gap: 4px;
@@ -189,30 +182,11 @@ body.expanded .repo-chips {
 .repo-pill.state-error {
   color: var(--danger);
 }
-.title-input {
+/* ヘッダーの空き。ここを掴んでウィンドウを動かす（data-tauri-drag-region は子要素には効かない） */
+.drag-spacer {
   flex: 1;
-  min-width: 0;
-  border: none;
-  background: transparent;
-  font-family: inherit;
-  font-size: 13px;
-  font-weight: 700;
-  color: var(--text);
-  padding: 4px 6px;
-  border-radius: 6px;
-  height: 30px;
-}
-.title-input::placeholder {
-  color: var(--muted);
-  font-weight: 700;
-  opacity: 0.8;
-}
-.title-input:hover {
-  background: var(--panel-2);
-}
-.title-input:focus {
-  background: var(--bg);
-  outline: 1px solid var(--line-strong);
+  align-self: stretch;
+  min-width: 24px;
 }
 
 /* ---- メニュー ---- */
@@ -335,21 +309,51 @@ body.expanded #nav {
   font-size: 11px;
 }
 .row {
+  --row-bg: transparent;
+  position: relative;
   display: flex;
   align-items: center;
-  gap: 8px;
   padding: 0 0 0 10px;
-}
-.row input[type="checkbox"] {
-  accent-color: var(--accent);
-  width: 14px;
-  height: 14px;
-  margin: 0;
-  flex: none;
+  background: var(--row-bg);
 }
 .row.selected {
-  background: var(--bg);
+  --row-bg: var(--bg);
   box-shadow: inset 2px 0 0 var(--accent);
+}
+/* 操作アイコンはホバー時だけ、本文の上に重ねて出す（ふだんは本文が幅いっぱいを使う） */
+.row-actions {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  right: 0;
+  display: none;
+  align-items: center;
+  gap: 2px;
+  padding: 0 6px 0 18px;
+  background: linear-gradient(to right, transparent, var(--row-bg) 14px);
+}
+.row:hover .row-actions,
+.row:focus-within .row-actions {
+  display: flex;
+}
+.row-action {
+  border: none;
+  background: transparent;
+  width: 24px;
+  height: 24px;
+  border-radius: 5px;
+  color: var(--muted);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+}
+.row-action:hover {
+  color: var(--text);
+  background: var(--line-strong);
+}
+.row-action[aria-pressed="true"] {
+  color: var(--accent);
 }
 .row-main {
   flex: 1;
@@ -368,7 +372,7 @@ body.expanded #nav {
   align-items: stretch;
 }
 .row:not(.selected):hover {
-  background: var(--panel-2);
+  --row-bg: var(--panel-2);
 }
 .row-title,
 .row-preview {
@@ -411,6 +415,7 @@ body.expanded #nav {
 }
 
 #pane {
+  position: relative;
   flex: 1;
   min-width: 0;
   display: flex;
@@ -463,17 +468,20 @@ body.expanded #nav {
   line-height: 2;
 }
 #editor .cm-content {
-  padding: 10px 6px;
+  padding: 10px 6px 64px;
   caret-color: var(--accent);
 }
 #editor .cm-cursor {
   border-left: 2px solid var(--accent);
 }
+#editor .cm-title-line {
+  font-weight: 700;
+}
 #editor .cm-placeholder {
   color: var(--muted);
 }
 body.expanded #editor .cm-content {
-  padding: 16px 18px;
+  padding: 16px 18px 64px;
 }
 
 .chip {
@@ -491,28 +499,15 @@ body.expanded #editor .cm-content {
   color: var(--text-2);
 }
 
-/* ---- フッター ---- */
-#footer {
+/* ---- 送信ボタンと Vim の切り替え（エディタ右下にフロート） ---- */
+.pane-float {
   display: flex;
   align-items: center;
-  gap: 10px;
-  height: 44px;
-  flex: none;
-  padding: 0 8px 0 14px;
-  border-top: 1px solid var(--line);
-  background: var(--panel);
-}
-.dest {
-  font-size: 11px;
-  color: var(--muted);
-  flex: 1;
-  min-width: 0;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-.dest strong {
-  color: var(--text);
+  gap: 8px;
+  position: absolute;
+  right: 14px;
+  bottom: 14px;
+  z-index: 20;
 }
 /* ---- Vim ---- */
 .vim-toggle {
@@ -522,7 +517,7 @@ body.expanded #editor .cm-content {
   padding: 2px 8px;
   border: 1px solid var(--line-strong);
   border-radius: 4px;
-  background: transparent;
+  background: var(--bg);
   color: var(--muted);
   font-family: var(--mono);
   font-size: 11px;
@@ -576,6 +571,8 @@ body.expanded #editor .cm-content {
 .send-wrap {
   display: flex;
   position: relative;
+  border-radius: 6px;
+  box-shadow: var(--shadow);
 }
 .send-main,
 .send-more {
@@ -589,10 +586,6 @@ body.expanded #editor .cm-content {
   padding: 6px 12px;
   font-size: 12px;
   font-weight: 700;
-}
-.send-main .kbd-hint {
-  font-weight: 400;
-  opacity: 0.85;
 }
 .send-more {
   border-left: 1px solid var(--accent-2);
@@ -935,9 +928,6 @@ dialog textarea {
 }
 
 @media (max-width: 520px) {
-  .hide-narrow {
-    display: none;
-  }
   #nav {
     flex-basis: 160px;
   }

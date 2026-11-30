@@ -85,17 +85,20 @@ await test("Shift+Enter で挿入と同時に断片として保存する", async
   assert.ok((await doc(page)).includes("feature/login"));
 });
 
+const selectedTitle = (page) => page.textContent("#nav .row.selected .row-title");
+
 await test("Ctrl+Enter で送信してアーカイブし、次の断片を開く", async (page) => {
-  const title = await page.inputValue("#title-input");
+  const title = await selectedTitle(page);
   assert.equal(title, "auth.ts のトークン更新を修正");
   await page.click(".cm-content");
   await page.keyboard.press("Control+Enter");
   await page.waitForSelector(".toast");
   const sent = await page.evaluate(() => window.__mockSent);
   assert.equal(sent.length, 1);
-  assert.ok(sent[0].text.startsWith("auth.ts の refreshToken を feature/login"));
+  // 1行目（タイトル）も本文の一部として送る
+  assert.ok(sent[0].text.startsWith("auth.ts のトークン更新を修正\n\nauth.ts の refreshToken を feature/login"));
   assert.equal(sent[0].keep, false);
-  assert.notEqual(await page.inputValue("#title-input"), title);
+  assert.notEqual(await selectedTitle(page), title);
   assert.ok((await page.textContent(".nav-filter")).includes("アーカイブ 4"));
 });
 
@@ -108,11 +111,38 @@ await test("Ctrl+Shift+Enter は残して送信する", async (page) => {
   assert.ok((await page.textContent(".nav-filter")).includes("アーカイブ 3"));
 });
 
-await test("一覧のチェックでアーカイブする", async (page) => {
-  const rows = page.locator("#nav .row input[type=checkbox]");
-  const n = await rows.count();
-  await rows.nth(1).click();
-  await page.waitForFunction((n) => document.querySelectorAll("#nav .row input[type=checkbox]").length === n - 1, n);
+await test("一覧の行のホバーアイコンでアーカイブ・ピン留めする", async (page) => {
+  const rowCount = () => page.evaluate(() => document.querySelectorAll("#nav .row").length);
+  const archiveCount = async () => Number((await page.textContent(".nav-filter")).match(/\d+/)[0]);
+  const n = await rowCount();
+  const a = await archiveCount();
+  const row = page.locator("#nav .row").nth(1);
+  const archiveBtn = row.locator(".row-action[title=アーカイブ]");
+  assert.equal(await archiveBtn.isVisible(), false);
+  await row.hover();
+  assert.equal(await archiveBtn.isVisible(), true);
+  await archiveBtn.click();
+  await page.waitForFunction((n) => document.querySelectorAll("#nav .row").length === n - 1, n);
+  assert.equal(await archiveCount(), a + 1);
+
+  const last = page.locator("#nav .row").last();
+  const id = await last.getAttribute("data-id");
+  await last.hover();
+  await last.locator(".row-action[title=ピン留め]").click();
+  const pinned = page.locator(`#nav .row[data-id="${id}"]`);
+  await pinned.hover();
+  assert.equal(await pinned.locator(".row-action[aria-pressed=true]").getAttribute("title"), "ピン留めを外す");
+  assert.ok((await page.textContent("#nav .nav-body")).startsWith("ピン留め"));
+});
+
+await test("アーカイブ一覧のホバーアイコンで作業中に戻す", async (page) => {
+  await page.click(".nav-filter");
+  const n = await page.evaluate(() => document.querySelectorAll("#nav .row").length);
+  const row = page.locator("#nav .row").first();
+  await row.hover();
+  await row.locator(".row-action[title=作業中に戻す]").click();
+  await page.waitForFunction((n) => document.querySelectorAll("#nav .row").length === n - 1, n);
+  assert.ok((await page.textContent(".nav-filter")).includes("作業中に戻る"));
 });
 
 await test("Ctrl+P で断片を検索して開く", async (page) => {
@@ -122,7 +152,7 @@ await test("Ctrl+P で断片を検索して開く", async (page) => {
   await page.keyboard.type("Webhook");
   await page.keyboard.press("Enter");
   await page.waitForSelector("#switcher", { state: "hidden" });
-  assert.equal(await page.inputValue("#title-input"), "決済Webhookの再送設計");
+  assert.equal(await selectedTitle(page), "決済Webhookの再送設計");
 });
 
 await test("Ctrl+P の「最近コピーしたもの」から断片を作る", async (page) => {
@@ -142,15 +172,25 @@ await test("Ctrl+Shift+S で選択範囲を新しい断片にする", async (pag
   await page.waitForFunction((n) => document.querySelectorAll("#nav .row").length === n + 1, before);
 });
 
-await test("タイトルは Enter で提案を確定できる", async (page) => {
+await test("本文の1行目がタイトルになる", async (page) => {
   await page.click(".nav-head .icon-button");
-  await page.keyboard.type("新しいプロンプトの1行目\n2行目");
-  await page.waitForTimeout(400);
-  assert.equal(await page.getAttribute("#title-input", "placeholder"), "新しいプロンプトの1行目");
-  await page.click("#title-input");
-  await page.keyboard.press("Enter");
-  await page.waitForTimeout(100);
-  assert.equal(await page.inputValue("#title-input"), "新しいプロンプトの1行目");
+  await page.keyboard.type("\n新しいプロンプトの1行目\n2行目");
+  await page.waitForFunction(() => document.querySelector("#nav .row.selected .row-title")?.textContent === "新しいプロンプトの1行目");
+  // 空行を飛ばした最初の行を太字で見せる
+  assert.equal(await page.textContent(".cm-title-line"), "新しいプロンプトの1行目");
+  assert.ok((await page.textContent("#nav .row.selected .row-preview")).endsWith("· 2行目"));
+});
+
+await test("ヘッダーの大部分を掴んでウィンドウを動かせる", async (page) => {
+  const ratio = await page.evaluate(() => {
+    const r = document.getElementById("header").getBoundingClientRect();
+    let hit = 0;
+    for (let x = 0; x < r.width; x++) {
+      if (document.elementFromPoint(x, r.top + r.height / 2)?.hasAttribute("data-tauri-drag-region")) hit++;
+    }
+    return hit / r.width;
+  });
+  assert.ok(ratio > 0.5, `ドラッグできる幅が ${Math.round(ratio * 100)}% しかない`);
 });
 
 await test("Ctrl+B で一覧を隠す", async (page) => {
@@ -172,7 +212,7 @@ async function vimOn(page) {
   await page.click(".cm-content");
 }
 
-await test("Vim：フッターで切り替え、設定は再読み込み後も残る", async (page) => {
+await test("Vim：右下のボタンで切り替え、設定は再読み込み後も残る", async (page) => {
   await page.evaluate(() => localStorage.clear());
   await page.reload();
   await page.waitForSelector(".cm-content");

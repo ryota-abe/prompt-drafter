@@ -1,7 +1,7 @@
 import "./style.css";
 import { type AppState, type Backend, type Fragment, type RepoStatus, type Workspace, createBackend, inTauri } from "./api";
-import { type DraftEditor, type VimMode, createEditor, pinSvg } from "./editor";
-import { h, relativeTime } from "./dom";
+import { type DraftEditor, type VimMode, createEditor } from "./editor";
+import { archiveSvg, fullTime, h, pinSvg, timeEl, unarchiveSvg } from "./dom";
 import { parseTokens, renderLabels } from "./tokens";
 
 // ---- 状態 -------------------------------------------------------------------
@@ -86,14 +86,13 @@ async function flushSave() {
     const local = ui.fragments.find((x) => x.id === f.id);
     upsert({ ...f, body: local?.body ?? f.body });
     renderNav();
-    renderTitle();
   }
 }
 
 // ---- 断片の操作 ---------------------------------------------------------------
 
 function isEmpty(f: Fragment) {
-  return !f.body.trim() && !f.title;
+  return !f.body.trim();
 }
 
 async function selectFragment(id: string | null, focus = true) {
@@ -109,7 +108,7 @@ async function selectFragment(id: string | null, focus = true) {
   if (focus) editor.focus();
 }
 
-async function newFragment(body = "", title: string | null = null, open = true) {
+async function newFragment(body = "", open = true) {
   const ws = ui.app.currentWorkspaceId;
   if (!ws) {
     openSettings(null);
@@ -120,7 +119,7 @@ async function newFragment(body = "", title: string | null = null, open = true) 
     editor.focus();
     return;
   }
-  const f = await guard(backend.createFragment(ws, body, title));
+  const f = await guard(backend.createFragment(ws, body));
   if (!f) return;
   upsert(f);
   if (open) {
@@ -148,15 +147,16 @@ async function archive(id: string) {
   render();
 }
 
-async function unarchive(id: string) {
+/** stay: 一覧のアーカイブ表示から戻すときは表示を切り替えない */
+async function unarchive(id: string, stay = false) {
   const f = await guard(backend.setStatus(id, "active"));
   if (f) upsert(f);
-  ui.filter = "active";
+  if (!stay) ui.filter = "active";
   render();
 }
 
-async function togglePin() {
-  const f = current();
+async function togglePin(id = ui.currentId) {
+  const f = ui.fragments.find((x) => x.id === id);
   if (!f) return;
   const u = await guard(backend.setPinned(f.id, !f.pinned));
   if (u) upsert(u);
@@ -201,7 +201,7 @@ async function selectionToFragment() {
     toast("選択範囲がありません");
     return;
   }
-  await newFragment(text, null, false);
+  await newFragment(text, false);
 }
 
 async function loadWorkspace(focus = true) {
@@ -238,8 +238,8 @@ function renderHeader() {
     ...(ws?.repos ?? []).map((r) => {
       const st = ui.app.repoStatus.find((s) => s.repo === r.name && s.source === r.source);
       const state = st?.state ?? "pending";
-      const title = state === "error" ? `取得に失敗: ${st?.message ?? ""}` : state === "ready" ? `${r.source}（${relativeTime(st?.indexedAt ?? 0)}に取得）` : `${r.source}（取得中）`;
-      return h("span", { class: `repo-pill mono state-${state}`, title }, r.name);
+      const title = state === "error" ? `取得に失敗: ${st?.message ?? ""}` : state === "ready" ? `${r.source}（${fullTime(st?.indexedAt ?? 0)}に取得）` : `${r.source}（取得中）`;
+      return h("span", { class: `repo-pill mono state-${state}`, title, "data-tauri-drag-region": true }, r.name);
     }),
   );
   const f = current();
@@ -252,17 +252,7 @@ function renderHeader() {
   arch.hidden = !f || f.status === "archived";
   $("#expand-button").setAttribute("aria-label", ui.expanded ? "小さくする" : "広げる");
   $("#expand-button").title = ui.expanded ? "小さくする" : "広げる";
-  renderTitle();
   renderWsMenu();
-}
-
-function renderTitle() {
-  const f = current();
-  const input = $<HTMLInputElement>("#title-input");
-  if (document.activeElement === input) return;
-  input.disabled = !f;
-  input.value = f?.title ?? "";
-  input.placeholder = f ? f.suggestedTitle : "";
 }
 
 function renderWsMenu() {
@@ -295,21 +285,32 @@ function isShort(f: Fragment) {
 
 function leadToken(f: Fragment) {
   const t = parseTokens(f.body.trim());
-  return t.length && t[0].from === 0 ? t[0].token : null;
+  return t.length && t[0].from === 0 ? t[0] : null;
+}
+
+/** タイトル（1行目）より後ろの本文を1行に詰めたもの。1行しかなければ本文全体 */
+function previewText(f: Fragment) {
+  const lines = renderLabels(f.body).trim().split("\n");
+  const rest = lines.slice(1).join(" ").replace(/\s+/g, " ").trim();
+  return rest || lines[0].replace(/\s+/g, " ").trim();
 }
 
 function rowContent(f: Fragment) {
   const lead = leadToken(f);
   if (isShort(f)) {
-    return [
-      lead ? h("span", { class: "mono lead" }, lead.label) : null,
-      lead?.label === f.displayTitle ? null : h("span", { class: "row-title" }, f.displayTitle),
-    ];
+    if (!lead) return [h("span", { class: "row-title" }, f.displayTitle)];
+    // 先頭の参照はチップ風に、続きはそのまま（参照だけの断片はタイトル＝件名やパスを添える）
+    const rest = renderLabels(f.body.trim().slice(lead.to)).trim();
+    const second = rest || (f.displayTitle === lead.token.label ? "" : f.displayTitle);
+    return [h("span", { class: "mono lead" }, lead.token.label), second ? h("span", { class: "row-title" }, second) : null];
   }
-  const when = f.status === "archived" && f.lastSentAt ? `${relativeTime(f.lastSentAt)}に${f.lastSentTo ?? ""}へ送信` : relativeTime(f.updatedAt);
+  const sent = f.status === "archived" && f.lastSentAt;
   return [
     h("span", { class: "row-title" }, f.displayTitle),
-    h("span", { class: "row-preview" }, `${when} · ${renderLabels(f.body).replace(/\s+/g, " ").trim()}`),
+    h("span", { class: "row-preview" }, [
+      timeEl(sent ? f.lastSentAt! : f.updatedAt),
+      `${sent ? `に${f.lastSentTo ?? ""}へ送信` : ""} · ${previewText(f)}`,
+    ]),
   ];
 }
 
@@ -327,37 +328,35 @@ function renderNav() {
     h("button", { class: "icon-button", type: "button", "aria-label": "新しい断片（Ctrl+N）", title: "新しい断片（Ctrl+N）", onclick: () => newFragment() }, "＋"),
   ]);
 
-  const item = (f: Fragment, withCheck: boolean) => {
+  // 行の右端にホバー（またはフォーカス）したときだけ出す操作
+  const action = (f: Fragment, label: string, svg: SVGSVGElement, onclick: () => void, pressed?: boolean) =>
+    h("button", { class: "row-action", type: "button", "aria-label": `${label}：${f.displayTitle}`, title: label, "aria-pressed": pressed === undefined ? undefined : String(pressed), onclick }, svg);
+  const item = (f: Fragment) => {
     const selected = f.id === ui.currentId;
     const btn = h(
       "button",
       { class: "row-main" + (isShort(f) ? " short" : " long"), type: "button", onclick: () => selectFragment(f.id), "aria-current": selected ? "true" : undefined },
       rowContent(f),
     );
-    const parts: Node[] = [];
-    if (withCheck) {
-      parts.push(
-        h("input", {
-          type: "checkbox",
-          "aria-label": `「${f.displayTitle}」をアーカイブ`,
-          title: "チェックしてアーカイブ",
-          onchange: () => archive(f.id),
-        }),
-      );
-    }
-    parts.push(btn);
-    return h("div", { class: "row" + (selected ? " selected" : ""), "data-id": f.id }, parts);
+    const actions =
+      f.status === "archived"
+        ? [action(f, "作業中に戻す", unarchiveSvg(14), () => unarchive(f.id, true))]
+        : [
+            action(f, f.pinned ? "ピン留めを外す" : "ピン留め", pinSvg(14), () => togglePin(f.id), f.pinned),
+            action(f, "アーカイブ", archiveSvg(14), () => archive(f.id)),
+          ];
+    return h("div", { class: "row" + (selected ? " selected" : ""), "data-id": f.id }, [btn, h("span", { class: "row-actions" }, actions)]);
   };
 
   const body = h("div", { class: "nav-body" });
   if (ui.filter === "active") {
     if (pinned.length) {
-      body.append(h("div", { class: "nav-section" }, "ピン留め"), ...pinned.map((f) => item(f, false)));
+      body.append(h("div", { class: "nav-section" }, "ピン留め"), ...pinned.map(item));
     }
-    body.append(h("div", { class: "nav-section" }, `作業中 ${working.length}`), ...working.map((f) => item(f, true)));
+    body.append(h("div", { class: "nav-section" }, `作業中 ${working.length}`), ...working.map(item));
     if (!working.length) body.append(h("div", { class: "nav-empty" }, "作業中の断片はありません"));
   } else {
-    body.append(h("div", { class: "nav-section" }, `アーカイブ ${archived.length}`), ...archived.map((f) => item(f, false)));
+    body.append(h("div", { class: "nav-section" }, `アーカイブ ${archived.length}`), ...archived.map(item));
     if (!archived.length) body.append(h("div", { class: "nav-empty" }, "アーカイブはまだありません"));
   }
   const foot = h(
@@ -376,7 +375,7 @@ function renderNav() {
   nav.replaceChildren(head, body, foot);
 }
 
-// ---- 描画：エディタ周り・フッター ---------------------------------------------
+// ---- 描画：エディタ周り・送信ボタン ---------------------------------------------
 
 function renderBanner() {
   const f = current();
@@ -386,22 +385,23 @@ function renderBanner() {
     return;
   }
   banner.hidden = false;
-  const sent = f.lastSentAt ? `${relativeTime(f.lastSentAt)}に${f.lastSentTo ?? ""}へ送信済み。` : "";
   banner.replaceChildren(
-    h("span", {}, `アーカイブした断片です。${sent}`),
+    h("span", {}, ["アーカイブした断片です。", ...(f.lastSentAt ? [timeEl(f.lastSentAt), `に${f.lastSentTo ?? ""}へ送信済み。`] : [])]),
     h("button", { type: "button", onclick: () => duplicateCurrent() }, "複製して使う"),
     h("button", { type: "button", onclick: () => unarchive(f.id) }, "作業中に戻す"),
   );
 }
 
-function renderFooter() {
+function renderSend() {
   const dest = ui.app.target?.displayName ?? "呼び出し元";
-  $("#dest").replaceChildren("送信先 ", h("strong", { title: ui.app.target?.title ?? "" }, dest), h("span", { class: "hide-narrow" }, " · Ctrl+Shift+Enter 残して送信"));
+  const main = $<HTMLButtonElement>("#send-main");
+  main.textContent = `${dest}に送信`;
+  main.title = `${ui.app.target?.title ?? dest} に送信してアーカイブ（Ctrl+Enter）`;
   const menu = $("#send-menu");
   menu.hidden = !ui.sendMenuOpen;
   $("#send-more").setAttribute("aria-expanded", String(ui.sendMenuOpen));
   const disabled = !current();
-  $<HTMLButtonElement>("#send-main").disabled = disabled;
+  main.disabled = disabled;
   $<HTMLButtonElement>("#send-more").disabled = disabled;
   renderVimToggle();
 }
@@ -437,7 +437,7 @@ function render() {
   renderHeader();
   renderNav();
   renderBanner();
-  renderFooter();
+  renderSend();
 }
 
 // ---- Ctrl+P：断片の切り替え ----------------------------------------------------
@@ -446,6 +446,8 @@ interface SwitchItem {
   section: string;
   label: string;
   sub: string;
+  /** sub の先頭に出す日時（ミリ秒） */
+  time?: number;
   mono?: string;
   fragmentId?: string;
   clip?: string;
@@ -486,11 +488,13 @@ function switchItems(): SwitchItem[] {
   const items: SwitchItem[] = [];
   const toItem = (section: string) => (f: Fragment): SwitchItem => {
     const lead = isShort(f) ? leadToken(f) : null;
+    const rest = lead ? renderLabels(f.body.trim().slice(lead.to)).trim() : "";
     return {
       section,
-      label: f.displayTitle,
-      mono: lead?.label,
-      sub: isShort(f) ? "" : `${relativeTime(f.updatedAt)} · ${renderLabels(f.body).replace(/\s+/g, " ").trim()}`,
+      label: !lead ? f.displayTitle : rest || (f.displayTitle === lead.token.label ? "" : f.displayTitle),
+      mono: lead?.token.label,
+      sub: isShort(f) ? "" : ` · ${previewText(f)}`,
+      time: isShort(f) ? undefined : f.updatedAt,
       fragmentId: f.id,
     };
   };
@@ -570,7 +574,7 @@ function renderSwitcher() {
         [
           it.mono ? h("span", { class: "mono lead" }, it.mono) : null,
           h("span", { class: it.clip ? "mono clip-text" : "switch-label" }, it.label),
-          it.sub ? h("span", { class: "switch-sub" }, it.sub) : null,
+          it.sub ? h("span", { class: "switch-sub" }, [it.time ? timeEl(it.time) : null, it.sub]) : null,
           it.clip ? h("span", { class: "switch-action" }, "断片にする") : null,
         ],
       ),
@@ -585,7 +589,7 @@ async function openSwitchItem() {
   if (!it) return;
   closeSwitcher(false);
   if (it.clip) {
-    await newFragment(it.clip, null, true);
+    await newFragment(it.clip, true);
   } else if (it.fragmentId) {
     ui.filter = switcher.filter;
     await selectFragment(it.fragmentId);
@@ -659,7 +663,7 @@ function fillSettings(ws: Workspace, isNew: boolean) {
   st.replaceChildren(
     ...ws.repos.map((r) => {
       const s = ui.app.repoStatus.find((x) => x.source === r.source);
-      const label = !s ? "未取得" : s.state === "ready" ? `取得済み（${relativeTime(s.indexedAt ?? 0)}）` : s.state === "error" ? `失敗：${s.message ?? ""}` : "取得中…";
+      const label = !s ? "未取得" : s.state === "ready" ? ["取得済み（", timeEl(s.indexedAt ?? 0), "）"] : s.state === "error" ? `失敗：${s.message ?? ""}` : "取得中…";
       return h("li", {}, [h("span", { class: "mono" }, r.name), " ", h("span", { class: `muted state-${s?.state ?? "pending"}` }, label)]);
     }),
   );
@@ -749,8 +753,6 @@ function onKey(e: KeyboardEvent) {
     if (ui.wsMenuOpen || ui.sendMenuOpen) {
       ui.wsMenuOpen = ui.sendMenuOpen = false;
       render();
-    } else if (document.activeElement === $("#title-input")) {
-      return;
     } else {
       e.preventDefault();
       flushSave().then(() => backend.hideWindow());
@@ -769,11 +771,10 @@ function shell() {
         <button id="ws-button" class="ws-button" type="button" aria-haspopup="menu"></button>
         <div id="ws-menu" class="menu" role="menu" hidden></div>
       </div>
-      <span id="repo-chips" class="repo-chips"></span>
-      <span class="slash" aria-hidden="true">/</span>
-      <input id="title-input" class="title-input" type="text" aria-label="タイトル（Enter で確定）" title="Enter でタイトルを確定" />
+      <span id="repo-chips" class="repo-chips" data-tauri-drag-region></span>
+      <div class="drag-spacer" data-tauri-drag-region></div>
       <button id="pin-button" class="icon-button" type="button"></button>
-      <button id="archive-button" class="icon-button text" type="button" title="アーカイブ">アーカイブ</button>
+      <button id="archive-button" class="icon-button" type="button" aria-label="アーカイブ" title="アーカイブ"></button>
       <button id="expand-button" class="icon-button" type="button">
         <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7"></path></svg>
       </button>
@@ -783,20 +784,19 @@ function shell() {
       <section id="pane">
         <div id="banner" class="banner" hidden></div>
         <div id="editor"></div>
+        <div class="pane-float">
+          <button id="vim-toggle" class="vim-toggle" type="button">Vim</button>
+          <span class="send-wrap">
+            <button id="send-main" class="send-main" type="button"></button>
+            <button id="send-more" class="send-more" type="button" aria-label="送信オプション" aria-haspopup="menu">▾</button>
+            <div id="send-menu" class="menu up" role="menu" hidden>
+              <button class="menu-item" role="menuitem" id="send-archive" type="button"><span>送信してアーカイブ</span><kbd>Ctrl+Enter</kbd></button>
+              <button class="menu-item" role="menuitem" id="send-keep" type="button"><span>残して送信</span><kbd>Ctrl+Shift+Enter</kbd></button>
+            </div>
+          </span>
+        </div>
       </section>
     </div>
-    <footer id="footer">
-      <span id="dest" class="dest"></span>
-      <button id="vim-toggle" class="vim-toggle" type="button">Vim</button>
-      <span class="send-wrap">
-        <button id="send-main" class="send-main" type="button">送信してアーカイブ <span class="kbd-hint">Ctrl+Enter</span></button>
-        <button id="send-more" class="send-more" type="button" aria-label="送信オプション" aria-haspopup="menu">▾</button>
-        <div id="send-menu" class="menu up" role="menu" hidden>
-          <button class="menu-item" role="menuitem" id="send-archive" type="button"><span>送信してアーカイブ</span><kbd>Ctrl+Enter</kbd></button>
-          <button class="menu-item" role="menuitem" id="send-keep" type="button"><span>残して送信</span><kbd>Ctrl+Shift+Enter</kbd></button>
-        </div>
-      </span>
-    </footer>
     <div id="switcher" class="switcher" hidden>
       <div class="switch-backdrop"></div>
       <div class="switch-panel" role="dialog" aria-label="断片を切り替え">
@@ -829,6 +829,7 @@ function shell() {
     <div id="toasts" aria-live="polite"></div>
   </div>`;
   $("#pin-button").append(pinSvg(16));
+  $("#archive-button").append(archiveSvg(16));
 }
 
 function wire() {
@@ -840,7 +841,7 @@ function wire() {
     ui.wsMenuOpen = !ui.wsMenuOpen;
     renderWsMenu();
   };
-  $("#pin-button").onclick = togglePin;
+  $("#pin-button").onclick = () => togglePin();
   $("#archive-button").onclick = () => ui.currentId && archive(ui.currentId);
   $("#expand-button").onclick = async () => {
     ui.expanded = !ui.expanded;
@@ -848,37 +849,10 @@ function wire() {
     await guard(backend.setExpanded(ui.expanded));
     renderHeader();
   };
-  const title = $<HTMLInputElement>("#title-input");
-  const commitTitle = async () => {
-    const f = current();
-    if (!f) return;
-    const value = title.value.trim() || f.suggestedTitle;
-    if (value === f.title) return;
-    const u = await guard(backend.setTitle(f.id, value));
-    if (u) upsert(u);
-    renderNav();
-  };
-  title.addEventListener("keydown", (e) => {
-    if (e.key === "Enter" && !e.ctrlKey) {
-      e.preventDefault();
-      commitTitle().then(() => {
-        renderTitle();
-        editor.focus();
-      });
-    } else if (e.key === "Escape") {
-      e.preventDefault();
-      title.value = current()?.title ?? "";
-      editor.focus();
-    }
-  });
-  title.addEventListener("blur", () => {
-    if (title.value.trim() && title.value.trim() !== current()?.title) commitTitle();
-    setTimeout(renderTitle, 0);
-  });
   $("#send-main").onclick = () => send(false);
   $("#send-more").onclick = () => {
     ui.sendMenuOpen = !ui.sendMenuOpen;
-    renderFooter();
+    renderSend();
   };
   $("#vim-toggle").onclick = () => {
     setVim(!editor.vimEnabled());
@@ -894,7 +868,7 @@ function wire() {
     }
     if (ui.sendMenuOpen && !$(".send-wrap").contains(t)) {
       ui.sendMenuOpen = false;
-      renderFooter();
+      renderSend();
     }
   });
   const sw = $<HTMLInputElement>("#switch-input");
@@ -938,7 +912,7 @@ async function main() {
     backend,
     workspaceId: () => ui.app.currentWorkspaceId,
     onChange: scheduleSave,
-    onSaveAsFragment: (body, title) => newFragment(body, title, false),
+    onSaveAsFragment: (body) => newFragment(body, false),
     syncing,
     onVimMode(mode) {
       ui.vimMode = mode;
