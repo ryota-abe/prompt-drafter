@@ -373,7 +373,7 @@ function renderNav() {
   nav.replaceChildren(head, body, foot);
 }
 
-// ---- 描画：エディタ周り・フッター ---------------------------------------------
+// ---- 描画：エディタ周り・送信ボタン ---------------------------------------------
 
 function renderBanner() {
   const f = current();
@@ -391,14 +391,16 @@ function renderBanner() {
   );
 }
 
-function renderFooter() {
+function renderSend() {
   const dest = ui.app.target?.displayName ?? "呼び出し元";
-  $("#dest").replaceChildren("送信先 ", h("strong", { title: ui.app.target?.title ?? "" }, dest), h("span", { class: "hide-narrow" }, " · Ctrl+Shift+Enter 残して送信"));
+  const main = $<HTMLButtonElement>("#send-main");
+  main.textContent = `${dest}に送信`;
+  main.title = `${ui.app.target?.title ?? dest} に送信してアーカイブ（Ctrl+Enter）`;
   const menu = $("#send-menu");
   menu.hidden = !ui.sendMenuOpen;
   $("#send-more").setAttribute("aria-expanded", String(ui.sendMenuOpen));
   const disabled = !current();
-  $<HTMLButtonElement>("#send-main").disabled = disabled;
+  main.disabled = disabled;
   $<HTMLButtonElement>("#send-more").disabled = disabled;
 }
 
@@ -406,7 +408,7 @@ function render() {
   renderHeader();
   renderNav();
   renderBanner();
-  renderFooter();
+  renderSend();
 }
 
 // ---- Ctrl+P：断片の切り替え ----------------------------------------------------
@@ -745,19 +747,16 @@ function shell() {
       <section id="pane">
         <div id="banner" class="banner" hidden></div>
         <div id="editor"></div>
+        <span class="send-wrap">
+          <button id="send-main" class="send-main" type="button"></button>
+          <button id="send-more" class="send-more" type="button" aria-label="送信オプション" aria-haspopup="menu">▾</button>
+          <div id="send-menu" class="menu up" role="menu" hidden>
+            <button class="menu-item" role="menuitem" id="send-archive" type="button"><span>送信してアーカイブ</span><kbd>Ctrl+Enter</kbd></button>
+            <button class="menu-item" role="menuitem" id="send-keep" type="button"><span>残して送信</span><kbd>Ctrl+Shift+Enter</kbd></button>
+          </div>
+        </span>
       </section>
     </div>
-    <footer id="footer">
-      <span id="dest" class="dest"></span>
-      <span class="send-wrap">
-        <button id="send-main" class="send-main" type="button">送信してアーカイブ <span class="kbd-hint">Ctrl+Enter</span></button>
-        <button id="send-more" class="send-more" type="button" aria-label="送信オプション" aria-haspopup="menu">▾</button>
-        <div id="send-menu" class="menu up" role="menu" hidden>
-          <button class="menu-item" role="menuitem" id="send-archive" type="button"><span>送信してアーカイブ</span><kbd>Ctrl+Enter</kbd></button>
-          <button class="menu-item" role="menuitem" id="send-keep" type="button"><span>残して送信</span><kbd>Ctrl+Shift+Enter</kbd></button>
-        </div>
-      </span>
-    </footer>
     <div id="switcher" class="switcher" hidden>
       <div class="switch-backdrop"></div>
       <div class="switch-panel" role="dialog" aria-label="断片を切り替え">
@@ -839,7 +838,7 @@ function wire() {
   $("#send-main").onclick = () => send(false);
   $("#send-more").onclick = () => {
     ui.sendMenuOpen = !ui.sendMenuOpen;
-    renderFooter();
+    renderSend();
   };
   $("#send-archive").onclick = () => send(false);
   $("#send-keep").onclick = () => send(true);
@@ -851,7 +850,7 @@ function wire() {
     }
     if (ui.sendMenuOpen && !$(".send-wrap").contains(t)) {
       ui.sendMenuOpen = false;
-      renderFooter();
+      renderSend();
     }
   });
   const sw = $<HTMLInputElement>("#switch-input");
