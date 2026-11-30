@@ -15,7 +15,7 @@ import {
 import { defaultKeymap, history, historyKeymap } from "@codemirror/commands";
 import type { Backend, Candidate, Kind } from "./api";
 import { KIND_NAMES, type RefToken, TOKEN_RE, decodeTokenText } from "./tokens";
-import { h, highlight, relativeTime } from "./dom";
+import { h, highlight, timeEl } from "./dom";
 
 // ---- チップ -----------------------------------------------------------------
 
@@ -274,7 +274,7 @@ class AtPopup {
     children.push(h("span", { class: "at-label" + (mono ? " mono" : "") }, highlight(it.label, it.labelHighlights)));
     if (it.detail) children.push(h("span", { class: "at-detail" }, highlight(it.detail, it.detailHighlights)));
     else children.push(h("span", { class: "at-detail" }));
-    if (it.time) children.push(h("span", { class: "at-time" }, relativeTime(it.time * 1000)));
+    if (it.time) children.push(timeEl(it.time * 1000, { class: "at-time" }));
     if (it.repo) children.push(h("span", { class: "repo-pill mono" }, it.repo));
     const row = h(
       "div",
