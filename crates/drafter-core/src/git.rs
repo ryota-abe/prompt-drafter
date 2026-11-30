@@ -20,13 +20,19 @@ pub struct Branch {
     pub time: i64,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Commit {
     pub sha: String,
     pub short: String,
     pub time: i64,
     pub subject: String,
+    /// 親コミットのフル SHA（マージなら 2 つ以上）
+    #[serde(default)]
+    pub parents: Vec<String>,
+    /// このコミットを指すブランチ・タグ（`git log --decorate` の表示）
+    #[serde(default)]
+    pub refs: Vec<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -35,14 +41,24 @@ pub struct RepoIndex {
     pub repo: String,
     pub source: String,
     pub branches: Vec<Branch>,
-    /// 新しい順
+    /// 新しい順（子は必ず親より前。`git log --date-order`）
     pub commits: Vec<Commit>,
     pub files: Vec<String>,
     pub skills: Vec<Skill>,
     pub indexed_at: i64,
+    #[serde(skip)]
+    pub(crate) sha_pos: std::sync::OnceLock<std::collections::HashMap<String, usize>>,
 }
 
 impl RepoIndex {
+    /// フル SHA から `commits` の位置を引く。
+    pub fn commit_pos(&self, sha: &str) -> Option<usize> {
+        self.sha_pos
+            .get_or_init(|| self.commits.iter().enumerate().map(|(i, c)| (c.sha.clone(), i)).collect())
+            .get(sha)
+            .copied()
+    }
+
     pub fn commit_by_sha(&self, sha: &str) -> Option<&Commit> {
         self.commits.iter().find(|c| c.sha.starts_with(sha) || sha.starts_with(&c.sha))
     }
@@ -225,24 +241,34 @@ pub fn build_index(dir: &Path, spec: &RepoSpec) -> Result<RepoIndex> {
         branches.push(Branch { name, time: time.trim().parse().unwrap_or(0) });
     }
 
-    // コミット：全ブランチの履歴を新しい順に
+    // コミット：全ブランチの履歴を新しい順に（ツリー表示のため子を親より前に）
     let log = run_text(git().arg("-C").arg(dir).args([
         "log",
         "--all",
+        "--date-order",
         &format!("--max-count={MAX_COMMITS}"),
-        "--format=%H%x1f%h%x1f%ct%x1f%s",
+        "--decorate-refs=refs/heads",
+        "--decorate-refs=refs/remotes",
+        "--decorate-refs=refs/tags",
+        "--format=%H%x1f%h%x1f%ct%x1f%P%x1f%D%x1f%s",
     ]))
     .unwrap_or_default();
     let commits = log
         .lines()
         .filter_map(|l| {
             let mut it = l.split('\u{1f}');
-            Some(Commit {
-                sha: it.next()?.to_string(),
-                short: it.next()?.to_string(),
-                time: it.next()?.parse().unwrap_or(0),
-                subject: it.next().unwrap_or("").to_string(),
-            })
+            let sha = it.next()?.to_string();
+            let short = it.next()?.to_string();
+            let time = it.next()?.parse().unwrap_or(0);
+            let parents = it.next()?.split_whitespace().map(str::to_string).collect();
+            let refs = it
+                .next()?
+                .split(", ")
+                .map(|r| r.trim().trim_start_matches("HEAD -> "))
+                .filter(|r| !r.is_empty() && *r != "HEAD" && !r.ends_with("/HEAD"))
+                .map(str::to_string)
+                .collect();
+            Some(Commit { sha, short, time, subject: it.next().unwrap_or("").to_string(), parents, refs })
         })
         .collect();
 
@@ -272,6 +298,7 @@ pub fn build_index(dir: &Path, spec: &RepoSpec) -> Result<RepoIndex> {
         files,
         skills,
         indexed_at: crate::now_ms(),
+        ..Default::default()
     })
 }
 
@@ -333,6 +360,14 @@ pub(crate) mod tests {
         assert!(names.contains(&"main") && names.contains(&"feature/login"), "{names:?}");
         assert_eq!(idx.commits.len(), 2);
         assert!(idx.commits.iter().any(|c| c.subject.contains("リトライ")));
+        // 親と、ブランチの表示
+        let retry = idx.commits.iter().find(|c| c.subject.contains("リトライ")).unwrap();
+        let first = idx.commits.iter().find(|c| c.subject == "初期コミット").unwrap();
+        assert_eq!(retry.parents, vec![first.sha.clone()]);
+        assert!(first.parents.is_empty());
+        assert_eq!(retry.refs, vec!["feature/login".to_string()]);
+        assert_eq!(first.refs, vec!["main".to_string()]);
+        assert_eq!(idx.commit_pos(&first.sha), Some(1));
         assert!(idx.files.contains(&"src/lib/auth.ts".to_string()));
         assert_eq!(idx.skills.len(), 1);
         assert_eq!(idx.skills[0].name, "review");

@@ -9,6 +9,10 @@
 //! | `@n`     | 断片     | タイトルと本文。挿入すると中身をコピー     |
 //!
 //! ピン留めした断片と、最近使ったものを上位に並べる。
+//!
+//! `@c` だけは `git log --graph` のようにツリーで見せるため、最近使った順には並べ替えず
+//! 履歴の順（子が親より前）のまま返し、各候補に親コミットを付ける。メッセージで絞り込んだときは、
+//! 親を「一致したコミットのうち最も近い祖先」に置き換える（間のコミットは省いて線でつなぐ）。
 
 use crate::fuzzy::{fuzzy_match, substring_terms};
 use crate::git::RepoIndex;
@@ -17,7 +21,7 @@ use crate::store::{Fragment, Status};
 use crate::title::title_from_body;
 use crate::token::{parse_tokens, render_for_send, RefKind, RefToken, RenderMode};
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet, VecDeque};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -81,6 +85,18 @@ pub struct Candidate {
     pub detail_highlights: Vec<[usize; 2]>,
     pub fragment_id: Option<String>,
     pub pinned: bool,
+    /// ツリー表示用のコミットの情報（`@c` で種類をコミットに絞ったときだけ）
+    pub commit: Option<CommitNode>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CommitNode {
+    pub sha: String,
+    /// 同じ見出しの中で線をつなぐ親（絞り込み時は一致したコミットのうち最も近い祖先）
+    pub parents: Vec<String>,
+    /// ブランチ・タグ
+    pub refs: Vec<String>,
 }
 
 pub struct CompleteContext<'a> {
@@ -173,6 +189,7 @@ fn fragment_candidate(f: &Fragment, section: &str, indexes: &[&RepoIndex]) -> Ca
         detail_highlights: vec![],
         fragment_id: Some(f.id.clone()),
         pinned: f.pinned,
+        commit: None,
     }
 }
 
@@ -211,22 +228,17 @@ fn search_kind(ctx: &CompleteContext, kind: Kind, query: &str, recent: &HashMap<
                             detail_highlights: vec![],
                             fragment_id: None,
                             pinned: false,
+                            commit: None,
                         },
                     });
                 }
             }
         }
         Kind::Commit => {
-            let sha_query = q.len() >= 4 && !q.contains(' ') && q.chars().all(|c| c.is_ascii_hexdigit());
             for idx in &ctx.indexes {
                 for c in &idx.commits {
-                    let (tier, label_hl, detail_hl) = if sha_query && c.sha.starts_with(&q.to_lowercase()) {
-                        (2, vec![[0, q.len().min(c.short.len())]], vec![])
-                    } else if let Some(r) = substring_terms(q, &c.subject) {
-                        (1, vec![], r)
-                    } else {
-                        continue;
-                    };
+                    let Some((by_sha, label_hl, detail_hl)) = match_commit(q, c) else { continue };
+                    let tier = if by_sha { 2 } else { 1 };
                     let tok = RefToken::new(RefKind::Commit, &idx.repo, &c.sha, &c.short);
                     out.push(Scored {
                         recent: recent_of(RefKind::Commit, &idx.repo, &c.sha),
@@ -245,6 +257,7 @@ fn search_kind(ctx: &CompleteContext, kind: Kind, query: &str, recent: &HashMap<
                             detail_highlights: detail_hl,
                             fragment_id: None,
                             pinned: false,
+                            commit: None,
                         },
                     });
                     if q.is_empty() && out.len() >= limit * 4 {
@@ -298,6 +311,7 @@ fn search_kind(ctx: &CompleteContext, kind: Kind, query: &str, recent: &HashMap<
                         detail_highlights: positions_to_ranges(&pos),
                         fragment_id: None,
                         pinned: false,
+                        commit: None,
                     },
                 });
             }
@@ -328,6 +342,7 @@ fn search_kind(ctx: &CompleteContext, kind: Kind, query: &str, recent: &HashMap<
                         detail_highlights: vec![],
                         fragment_id: None,
                         pinned: false,
+                        commit: None,
                     },
                 });
             }
@@ -358,6 +373,94 @@ fn search_kind(ctx: &CompleteContext, kind: Kind, query: &str, recent: &HashMap<
     }
     sort_scored(&mut out);
     out.into_iter().take(limit).map(|s| s.cand).collect()
+}
+
+fn is_sha_query(q: &str) -> bool {
+    q.len() >= 4 && !q.contains(' ') && q.chars().all(|c| c.is_ascii_hexdigit())
+}
+
+type Ranges = Vec<[usize; 2]>;
+
+/// コミットの一致判定。`(SHA で一致したか, ラベルの強調, メッセージの強調)`
+fn match_commit(q: &str, c: &crate::git::Commit) -> Option<(bool, Ranges, Ranges)> {
+    if is_sha_query(q) && c.sha.starts_with(&q.to_lowercase()) {
+        Some((true, vec![[0, q.len().min(c.short.len())]], vec![]))
+    } else {
+        substring_terms(q, &c.subject).map(|r| (false, vec![], r))
+    }
+}
+
+/// 一致したコミット（`matched`）だけを残したときの親。間の一致しないコミットをたどって、
+/// 一致したコミットに行き当たったところで止める。
+fn rewritten_parents(idx: &RepoIndex, pos: usize, matched: &[bool]) -> Vec<String> {
+    let mut out: Vec<String> = vec![];
+    let mut seen: HashSet<usize> = HashSet::new();
+    for p in &idx.commits[pos].parents {
+        let Some(start) = idx.commit_pos(p) else { continue };
+        let mut queue = VecDeque::from([start]);
+        while let Some(i) = queue.pop_front() {
+            if !seen.insert(i) {
+                continue;
+            }
+            if matched[i] {
+                let sha = &idx.commits[i].sha;
+                if !out.contains(sha) {
+                    out.push(sha.clone());
+                }
+                continue;
+            }
+            queue.extend(idx.commits[i].parents.iter().filter_map(|p| idx.commit_pos(p)));
+        }
+    }
+    out
+}
+
+/// `@c`：リポジトリごとに、履歴の順でツリー表示用の候補を返す。
+fn commit_graph(ctx: &CompleteContext, query: &str, limit: usize) -> Vec<Candidate> {
+    let q = query.trim();
+    let mut out = vec![];
+    for idx in &ctx.indexes {
+        let mut section = if q.is_empty() { "コミット".to_string() } else { "コミット（メッセージで一致）".to_string() };
+        if ctx.indexes.len() > 1 {
+            section = format!("{section} · {}", idx.repo);
+        }
+        // 絞り込んだときは、親の置き換えのために一致するものを全部調べる
+        let mut matched = vec![false; if q.is_empty() { 0 } else { idx.commits.len() }];
+        let mut hits = vec![];
+        for (i, c) in idx.commits.iter().enumerate() {
+            if q.is_empty() {
+                if hits.len() >= limit {
+                    break;
+                }
+                hits.push((i, vec![], vec![]));
+            } else if let Some((_, l, d)) = match_commit(q, c) {
+                matched[i] = true;
+                if hits.len() < limit {
+                    hits.push((i, l, d));
+                }
+            }
+        }
+        for (i, label_hl, detail_hl) in hits {
+            let c = &idx.commits[i];
+            let parents = if q.is_empty() { c.parents.clone() } else { rewritten_parents(idx, i, &matched) };
+            let tok = RefToken::new(RefKind::Commit, &idx.repo, &c.sha, &c.short);
+            out.push(Candidate {
+                kind: Kind::Commit,
+                section: section.clone(),
+                label: c.short.clone(),
+                detail: Some(c.subject.clone()),
+                repo: Some(idx.repo.clone()),
+                time: Some(c.time),
+                insert: tok.encode(),
+                label_highlights: label_hl,
+                detail_highlights: detail_hl,
+                fragment_id: None,
+                pinned: false,
+                commit: Some(CommitNode { sha: c.sha.clone(), parents, refs: c.refs.clone() }),
+            });
+        }
+    }
+    out
 }
 
 /// `@` 補完の候補を返す。`kind` が `None` なら全種類から少しずつ出す。
@@ -400,6 +503,8 @@ pub fn complete(ctx: &CompleteContext, kind: Option<Kind>, query: &str, limit: u
     }
 
     match kind {
+        // ツリーで見せるので多めに出す（一覧はスクロールできる）
+        Some(Kind::Commit) => out.extend(commit_graph(ctx, q, limit * 2)),
         Some(k) => out.extend(search_kind(ctx, k, q, &recent, limit)),
         None => {
             if q.is_empty() {
@@ -434,6 +539,7 @@ pub fn complete(ctx: &CompleteContext, kind: Option<Kind>, query: &str, limit: u
                             detail_highlights: vec![],
                             fragment_id: None,
                             pinned: false,
+                            commit: None,
                         });
                     }
                 }
@@ -466,13 +572,14 @@ mod tests {
                 Branch { name: "feature/logout".into(), time: 100 },
             ],
             commits: vec![
-                Commit { sha: "a1b2c3d4".into(), short: "a1b2c3d".into(), time: 50, subject: "リトライ回数を設定で変更可能に".into() },
-                Commit { sha: "9f8e7d6c".into(), short: "9f8e7d6".into(), time: 40, subject: "決済APIのリトライ時に冪等キーを付与".into() },
-                Commit { sha: "00000000".into(), short: "0000000".into(), time: 30, subject: "初期コミット".into() },
+                Commit { sha: "a1b2c3d4".into(), short: "a1b2c3d".into(), time: 50, subject: "リトライ回数を設定で変更可能に".into(), parents: vec!["9f8e7d6c".into()], refs: vec!["main".into()] },
+                Commit { sha: "9f8e7d6c".into(), short: "9f8e7d6".into(), time: 40, subject: "決済APIのリトライ時に冪等キーを付与".into(), parents: vec!["00000000".into()], refs: vec![] },
+                Commit { sha: "00000000".into(), short: "0000000".into(), time: 30, subject: "初期コミット".into(), ..Default::default() },
             ],
             files: vec!["src/lib/auth.ts".into(), "test/lib/auth.ts".into(), "src/retry.ts".into()],
             skills: vec![Skill { name: "review".into(), repo: "api".into(), path: ".claude/skills/review/SKILL.md".into(), description: None }],
             indexed_at: 0,
+            ..Default::default()
         }
     }
 
@@ -491,6 +598,55 @@ mod tests {
         // SHA の前方一致
         let r = complete(&ctx(&idx, &[], &[]), Some(Kind::Commit), "9f8e", 10);
         assert_eq!(r[0].label, "9f8e7d6");
+    }
+
+    #[test]
+    fn commit_graph_rewrites_parents_to_matching_ancestors() {
+        //   m     マージ（リトライ）
+        //   |\
+        //   | b   ブランチ側（ログイン）
+        //   a |   本流（リトライ）
+        //   |/
+        //   x     分岐元（リトライ）
+        let c = |sha: &str, parents: &[&str], subject: &str| Commit {
+            sha: sha.into(),
+            short: sha[..4].into(),
+            time: 0,
+            subject: subject.into(),
+            parents: parents.iter().map(|p| p.to_string()).collect(),
+            refs: vec![],
+        };
+        let idx = RepoIndex {
+            repo: "api".into(),
+            commits: vec![
+                c("mmmm1", &["aaaa1", "bbbb1"], "リトライをマージ"),
+                c("bbbb1", &["xxxx1"], "ログイン画面"),
+                c("aaaa1", &["xxxx1"], "リトライ回数"),
+                c("xxxx1", &[], "リトライの土台"),
+            ],
+            ..Default::default()
+        };
+        let parents = |r: &[Candidate]| -> Vec<(String, Vec<String>)> {
+            r.iter().map(|c| { let n = c.commit.clone().unwrap(); (n.sha, n.parents) }).collect()
+        };
+        // 絞り込みなし：親はそのまま、履歴の順
+        let r = complete(&ctx(&idx, &[], &[]), Some(Kind::Commit), "", 10);
+        assert_eq!(r.iter().map(|c| c.label.as_str()).collect::<Vec<_>>(), vec!["mmmm", "bbbb", "aaaa", "xxxx"]);
+        assert_eq!(parents(&r)[0].1, vec!["aaaa1", "bbbb1"]);
+        // 絞り込み：一致しない b を飛ばして x につなぐ
+        let r = complete(&ctx(&idx, &[], &[]), Some(Kind::Commit), "リトライ", 10);
+        assert_eq!(
+            parents(&r),
+            vec![
+                ("mmmm1".into(), vec!["aaaa1".into(), "xxxx1".into()]),
+                ("aaaa1".into(), vec!["xxxx1".into()]),
+                ("xxxx1".into(), vec![]),
+            ]
+        );
+        // 表示しきれない祖先にもつなぐ（線が下に抜ける）
+        let r = complete(&ctx(&idx, &[], &[]), Some(Kind::Commit), "リトライ", 1);
+        assert_eq!(r.len(), 2);
+        assert_eq!(parents(&r)[0].1, vec!["aaaa1", "xxxx1"]);
     }
 
     #[test]

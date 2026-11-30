@@ -18,6 +18,7 @@ import { Vim, getCM, vim } from "@replit/codemirror-vim";
 import type { Backend, Candidate, Kind } from "./api";
 import { KIND_NAMES, type RefToken, TOKEN_RE, decodeTokenText } from "./tokens";
 import { h, highlight, pinSvg, timeEl } from "./dom";
+import { type GraphRow, graphSvg, layoutGraph } from "./graph";
 
 // ---- タイトル行 ---------------------------------------------------------------
 
@@ -399,13 +400,14 @@ class AtPopup {
       ),
     );
     const list = h("div", { class: "at-list" });
+    const graph = graphRows(this.items);
     let section = "";
     this.items.forEach((it, i) => {
       if (it.section !== section) {
         section = it.section;
         list.append(h("div", { class: "at-section" }, section));
       }
-      list.append(this.renderItem(it, i));
+      list.append(this.renderItem(it, i, graph[i]));
     });
     if (!this.items.length) {
       const msg = this.loading ? "検索中…" : this.opts.syncing() ? "リポジトリを取得中です。しばらくお待ちください" : "候補がありません";
@@ -421,19 +423,25 @@ class AtPopup {
     this.position();
   }
 
-  renderItem(it: Candidate, i: number) {
+  renderItem(it: Candidate, i: number, graph?: GraphRow) {
     const mono = it.kind !== "fragment" || (it.pinned && it.detail !== null && it.section.includes("ピン留め"));
     const children: (Node | string)[] = [];
+    if (graph) children.push(graphSvg(graph));
     if (it.pinned) children.push(h("span", { class: "pin-icon", "aria-hidden": "true" }, pinSvg(12)));
     children.push(h("span", { class: "at-label" + (mono ? " mono" : "") }, highlight(it.label, it.labelHighlights)));
+    for (const r of it.commit?.refs ?? []) {
+      const tag = r.startsWith("tag: ");
+      children.push(h("span", { class: "ref-badge mono" + (tag ? " tag" : "") }, tag ? r.slice(5) : r));
+    }
     if (it.detail) children.push(h("span", { class: "at-detail" }, highlight(it.detail, it.detailHighlights)));
     else children.push(h("span", { class: "at-detail" }));
     if (it.time) children.push(timeEl(it.time * 1000, { class: "at-time" }));
-    if (it.repo) children.push(h("span", { class: "repo-pill mono" }, it.repo));
+    // ツリー表示では見出しにリポジトリ名が出る
+    if (it.repo && !graph) children.push(h("span", { class: "repo-pill mono" }, it.repo));
     const row = h(
       "div",
       {
-        class: "at-item" + (i === this.selected ? " selected" : "") + ` k-${it.kind}`,
+        class: "at-item" + (i === this.selected ? " selected" : "") + ` k-${it.kind}` + (graph ? " graph-row" : ""),
         role: "option",
         "aria-selected": String(i === this.selected),
         onmousemove: () => {
@@ -481,6 +489,26 @@ class AtPopup {
   destroy() {
     this.dom.remove();
   }
+}
+
+/** 同じ見出しで続くコミットの候補ごとに、ツリーのレーンを割り当てる */
+function graphRows(items: Candidate[]): (GraphRow | undefined)[] {
+  const out: (GraphRow | undefined)[] = new Array(items.length);
+  let start = 0;
+  while (start < items.length) {
+    if (!items[start].commit) {
+      start++;
+      continue;
+    }
+    let end = start;
+    while (end < items.length && items[end].commit && items[end].section === items[start].section) end++;
+    const rows = layoutGraph(items.slice(start, end).map((it) => it.commit!));
+    // SHA の位置がそろうよう、図の幅は見出しの中でいちばん広い行に合わせる
+    const width = Math.max(...rows.map((r) => r.width));
+    rows.forEach((r, k) => (out[start + k] = { ...r, width }));
+    start = end;
+  }
+  return out;
 }
 
 export interface DraftEditor {
