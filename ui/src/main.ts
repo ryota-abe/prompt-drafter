@@ -2,6 +2,7 @@ import "./style.css";
 import { type AppState, type Backend, type Fragment, type RepoStatus, type Workspace, createBackend, inTauri } from "./api";
 import { type DraftEditor, createEditor, pinSvg } from "./editor";
 import { h, relativeTime } from "./dom";
+import { EDITOR_FONTS, applyEditorFont, editorFontStack, normalizeEditorFont } from "./fonts";
 import { parseTokens, renderLabels } from "./tokens";
 
 // ---- 状態 -------------------------------------------------------------------
@@ -34,6 +35,7 @@ const $ = <T extends HTMLElement>(sel: string) => document.querySelector(sel) as
 const current = () => ui.fragments.find((f) => f.id === ui.currentId) ?? null;
 const currentWs = () => ui.app.workspaces.find((w) => w.id === ui.app.currentWorkspaceId) ?? null;
 const syncing = () => ui.app.repoStatus.some((r) => r.state === "pending" || r.state === "syncing");
+const dialogOpen = () => document.querySelector("dialog[open]") !== null;
 
 function upsert(f: Fragment) {
   const i = ui.fragments.findIndex((x) => x.id === f.id);
@@ -268,6 +270,8 @@ function renderWsMenu() {
     h("button", { class: "menu-item", role: "menuitem", hidden: !currentWs(), onclick: () => openSettings(currentWs()) }, "このワークスペースを編集…"),
     h("button", { class: "menu-item", role: "menuitem", onclick: () => openSettings(null) }, "新しいワークスペース…"),
     h("button", { class: "menu-item", role: "menuitem", onclick: () => { ui.wsMenuOpen = false; renderWsMenu(); guard(backend.refreshRepos()); toast("リポジトリを取得しています"); } }, "リポジトリを今すぐ取得"),
+    h("hr"),
+    h("button", { class: "menu-item", role: "menuitem", onclick: openDisplay }, "表示設定…"),
   );
 }
 
@@ -681,11 +685,58 @@ async function importWorkspace() {
   fillSettings(merged, $("#ws-delete").hidden === true);
 }
 
+// ---- 表示設定 ---------------------------------------------------------------
+
+/** 保存済みのエディタのフォント（null は既定） */
+let editorFont: string | null = null;
+let displaySaved = false;
+
+function setEditorFont(family: string | null) {
+  applyEditorFont(family);
+  // 行の高さが変わるので測り直す
+  editor.view.requestMeasure();
+}
+
+function previewFont(family: string | null) {
+  $("#font-preview").style.fontFamily = editorFontStack(family);
+  setEditorFont(family);
+}
+
+function openDisplay() {
+  ui.wsMenuOpen = false;
+  renderWsMenu();
+  const sel = $<HTMLSelectElement>("#editor-font");
+  sel.replaceChildren(
+    h("option", { value: "" }, "既定（Yu Gothic UI ほか）"),
+    ...EDITOR_FONTS.map((f) => h("option", { value: f.family }, f.label)),
+  );
+  sel.value = editorFont ?? "";
+  previewFont(editorFont);
+  displaySaved = false;
+  $<HTMLDialogElement>("#display").showModal();
+  sel.focus();
+}
+
+async function saveDisplay(e: Event) {
+  e.preventDefault();
+  const family = normalizeEditorFont($<HTMLSelectElement>("#editor-font").value);
+  if (!(await guard(backend.setEditorFont(family).then(() => true)))) return;
+  editorFont = family;
+  displaySaved = true;
+  $<HTMLDialogElement>("#display").close();
+}
+
+/** 保存せずに閉じたら（キャンセル、Esc）元のフォントに戻す */
+function onDisplayClosed() {
+  if (!displaySaved) setEditorFont(editorFont);
+  editor.focus();
+}
+
 // ---- キー操作 ---------------------------------------------------------------
 
 function onKey(e: KeyboardEvent) {
   if (switcher.open) return switcherKey(e);
-  if ($<HTMLDialogElement>("#settings").open) return;
+  if (dialogOpen()) return;
   const ctrl = e.ctrlKey || e.metaKey;
   const key = e.key.toLowerCase();
   if (ctrl && e.key === "Enter") {
@@ -782,6 +833,20 @@ function shell() {
         </div>
       </form>
     </dialog>
+    <dialog id="display">
+      <form id="display-form" method="dialog">
+        <h2>表示設定</h2>
+        <label>エディタのフォント<span class="hint">PC に入っていないフォントは既定のフォントで表示します</span>
+          <select id="editor-font"></select></label>
+        <div id="font-preview" class="font-preview" aria-hidden="true">プロンプトの1行目がタイトルになります
+@ で参照を挿入 · auth.ts 0O 1lI</div>
+        <div class="dialog-actions">
+          <span class="spacer"></span>
+          <button id="display-cancel" type="button">キャンセル</button>
+          <button type="submit" class="primary">保存</button>
+        </div>
+      </form>
+    </dialog>
     <div id="toasts" aria-live="polite"></div>
   </div>`;
   $("#pin-button").append(pinSvg(16));
@@ -833,6 +898,10 @@ function wire() {
   $("#ws-cancel").onclick = () => $<HTMLDialogElement>("#settings").close();
   $("#ws-delete").onclick = deleteWorkspace;
   $("#ws-import").onclick = importWorkspace;
+  $("#display-form").addEventListener("submit", saveDisplay);
+  $("#display-cancel").onclick = () => $<HTMLDialogElement>("#display").close();
+  $("#display").addEventListener("close", onDisplayClosed);
+  $<HTMLSelectElement>("#editor-font").addEventListener("change", (e) => previewFont(normalizeEditorFont((e.target as HTMLSelectElement).value)));
   document.addEventListener("keydown", onKey, true);
 }
 
@@ -840,7 +909,7 @@ async function onSummoned(s: AppState) {
   const wsChanged = s.currentWorkspaceId !== ui.app.currentWorkspaceId;
   ui.app = s;
   if (switcher.open) closeSwitcher(false);
-  if ($<HTMLDialogElement>("#settings").open) return render();
+  if (dialogOpen()) return render();
   if (wsChanged) await loadWorkspace();
   else {
     render();
@@ -858,6 +927,8 @@ function onIndexUpdated(st: RepoStatus[]) {
 async function main() {
   shell();
   backend = await createBackend();
+  editorFont = normalizeEditorFont(await backend.getEditorFont().catch(() => null));
+  applyEditorFont(editorFont);
   document.body.classList.toggle("in-browser", !inTauri);
   editor = createEditor($("#editor"), {
     backend,

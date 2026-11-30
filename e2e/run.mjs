@@ -174,6 +174,42 @@ await test("Ctrl+B で一覧を隠す", async (page) => {
   assert.equal(await page.isVisible("#nav"), true);
 });
 
+const editorFont = (page) => page.evaluate(() => getComputedStyle(document.querySelector("#editor .cm-scroller")).fontFamily);
+
+async function openDisplay(page) {
+  await page.click("#ws-button");
+  await page.click("#ws-menu .menu-item:has-text('表示設定')");
+  await page.waitForSelector("#display[open]");
+}
+
+await test("表示設定でエディタのフォントを選び、既定のフォントを代替に付ける", async (page) => {
+  const before = await editorFont(page);
+  assert.ok(before.startsWith('"Yu Gothic UI"'), before);
+  await openDisplay(page);
+  await page.selectOption("#editor-font", "Meiryo");
+  await page.click("#display button[type=submit]");
+  await page.waitForSelector("#display", { state: "hidden" });
+  // 選んだフォントのあとに既定の並びが続く（入っていなければそちらで表示される）
+  assert.equal(await editorFont(page), `Meiryo, ${before}`);
+  // UI の他の部分は変えない
+  assert.ok((await page.evaluate(() => getComputedStyle(document.body).fontFamily)).startsWith('"Yu Gothic UI"'));
+  // 開き直すと保存した値が選ばれている
+  await openDisplay(page);
+  assert.equal(await page.inputValue("#editor-font"), "Meiryo");
+});
+
+await test("表示設定をキャンセルすると元のフォントに戻す", async (page) => {
+  const before = await editorFont(page);
+  await openDisplay(page);
+  await page.selectOption("#editor-font", "Yu Mincho");
+  // 選んだ時点でエディタにも反映して見比べられる
+  assert.ok((await editorFont(page)).startsWith('"Yu Mincho"'));
+  await page.keyboard.press("Escape");
+  await page.waitForSelector("#display", { state: "hidden" });
+  // close イベントはダイアログが閉じたあとに届く
+  await page.waitForFunction((b) => getComputedStyle(document.querySelector("#editor .cm-scroller")).fontFamily === b, before, { timeout: 2000 });
+});
+
 await browser.close();
 await server.close();
 console.log(failed ? `\n${failed} 件失敗` : "\nすべて成功");

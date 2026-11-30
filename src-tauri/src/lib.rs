@@ -22,6 +22,8 @@ fn err(e: impl std::fmt::Display) -> String {
 
 /// 既定の呼び出しホットキー（設定 `hotkey` で変更できる）
 const DEFAULT_HOTKEY: &str = "Ctrl+Alt+Space";
+/// エディタ本文のフォントを保存する設定のキー（空なら既定）
+const KEY_EDITOR_FONT: &str = "editor_font";
 /// リポジトリを取得し直す間隔
 const FETCH_INTERVAL: Duration = Duration::from_secs(10 * 60);
 
@@ -30,6 +32,19 @@ const FETCH_INTERVAL: Duration = Duration::from_secs(10 * 60);
 #[tauri::command]
 fn get_state(app: State<'_, App>) -> CmdResult<AppStateView> {
     app.state_view().map_err(err)
+}
+
+#[tauri::command]
+fn get_editor_font(app: State<'_, App>) -> CmdResult<Option<String>> {
+    let v = app.store().get_kv(KEY_EDITOR_FONT).map_err(err)?;
+    Ok(v.filter(|s| !s.is_empty()))
+}
+
+#[tauri::command]
+fn set_editor_font(app: State<'_, App>, family: Option<String>) -> CmdResult<()> {
+    app.store()
+        .set_kv(KEY_EDITOR_FONT, family.as_deref().unwrap_or(""))
+        .map_err(err)
 }
 
 #[tauri::command]
@@ -359,6 +374,8 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             get_state,
+            get_editor_font,
+            set_editor_font,
             set_current_workspace,
             save_workspace,
             delete_workspace,

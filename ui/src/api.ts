@@ -94,6 +94,10 @@ export interface Backend {
   hideWindow(): Promise<void>;
   setExpanded(expanded: boolean): Promise<void>;
 
+  /** エディタ本文のフォント（CSS の font-family の名前）。null は既定 */
+  getEditorFont(): Promise<string | null>;
+  setEditorFont(family: string | null): Promise<void>;
+
   /** バックエンドからの通知 */
   onSummoned(cb: (s: AppState) => void): void;
   onIndexUpdated(cb: (s: RepoStatus[]) => void): void;
@@ -134,6 +138,8 @@ async function tauriBackend(): Promise<Backend> {
       const w = getCurrentWindow();
       await w.setSize(expanded ? new LogicalSize(1100, 720) : new LogicalSize(640, 420));
     },
+    getEditorFont: () => invoke("get_editor_font"),
+    setEditorFont: (family) => invoke("set_editor_font", { family }),
     onSummoned(cb) {
       listen<AppState>("summoned", (e) => cb(e.payload));
     },

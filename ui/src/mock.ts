@@ -107,6 +107,7 @@ let fragments: Fragment[] = [
 ];
 
 const recentRefs: string[] = [];
+let editorFont: string | null = null;
 const history = ["TypeError: Cannot read properties of undefined (reading 'token')", "npm run test -- checkout"];
 
 function fuzzy(q: string, text: string): [number, number][] | null {
@@ -305,6 +306,12 @@ export function mockBackend(): Backend {
     async refreshRepos() {},
     async hideWindow() {},
     async setExpanded() {},
+    async getEditorFont() {
+      return editorFont;
+    },
+    async setEditorFont(family) {
+      editorFont = family;
+    },
     onSummoned() {},
     onIndexUpdated() {},
   };
