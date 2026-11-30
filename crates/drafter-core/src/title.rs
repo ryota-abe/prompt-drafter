@@ -21,8 +21,8 @@ pub fn title_from_body(body: &str, indexes: &[&RepoIndex]) -> String {
                     .find_map(|i| i.commit_by_sha(&tok.value))
                     .map(|c| c.subject.clone())
                     .unwrap_or_else(|| tok.label.clone()),
-                RefKind::File => tok.value.clone(),
-                RefKind::Branch | RefKind::Skill => tok.value.clone(),
+                RefKind::File | RefKind::Branch => tok.value.clone(),
+                RefKind::Skill => tok.label.clone(),
             };
         }
     }

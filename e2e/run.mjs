@@ -102,6 +102,39 @@ await test("Tab で種類を切り替え、Esc で閉じる", async (page) => {
   assert.ok((await doc(page)).endsWith("@b "));
 });
 
+await test("/ でスキルを検索し、スラッシュ付きで挿入する", async (page) => {
+  await page.click(".cm-content");
+  await page.keyboard.press("Control+End");
+  await page.keyboard.type(" /rev");
+  await page.waitForSelector(".at-item");
+  const labels = await page.$$eval(".at-item .at-label", (els) => els.map((e) => e.textContent));
+  assert.deepEqual(labels, ["/review"]);
+  assert.equal(await page.textContent(".at-tab.on"), "s スキル");
+  await page.keyboard.press("Enter");
+  await page.waitForSelector(".at-popup", { state: "hidden" });
+  assert.equal(await page.locator(".cm-content .chip", { hasText: "/review" }).count(), 1);
+  // 送る文字列もスラッシュ付き
+  await page.keyboard.press("Control+Shift+Enter");
+  await page.waitForSelector(".toast");
+  const sent = await page.evaluate(() => window.__mockSent);
+  assert.ok(sent[0].text.trimEnd().endsWith(" /review"), sent[0].text);
+});
+
+await test("語の途中の / や、該当するスキルがない / では候補を出さない", async (page) => {
+  await page.click(".cm-content");
+  await page.keyboard.press("Control+End");
+  await page.keyboard.type(" src/lib");
+  await page.waitForTimeout(150);
+  assert.equal(await page.isVisible(".at-popup"), false);
+  await page.keyboard.type(" /zzz");
+  await page.waitForTimeout(150);
+  assert.equal(await page.isVisible(".at-popup"), false);
+  // 隠れているポップアップに Enter を取られない
+  await page.keyboard.press("Enter");
+  await page.keyboard.type("次の行");
+  assert.ok((await doc(page)).includes("/zzz\n次の行"));
+});
+
 await test("Shift+Enter で挿入と同時に断片として保存する", async (page) => {
   await page.click(".cm-content");
   await page.keyboard.press("Control+End");

@@ -1,4 +1,4 @@
-// CodeMirror 6 のエディタ。参照トークンをチップで表示し、`@` で補完する。
+// CodeMirror 6 のエディタ。参照トークンをチップで表示し、`@` で参照を、`/` でスキルを補完する。
 
 import { Compartment, EditorSelection, EditorState, Prec, StateField, type Text, Transaction } from "@codemirror/state";
 import {
@@ -85,7 +85,7 @@ const chips = ViewPlugin.fromClass(
   },
 );
 
-// ---- `@` の検出 ------------------------------------------------------------
+// ---- `@` と `/` の検出 -----------------------------------------------------
 
 const LETTER_KIND: Record<string, Kind> = { b: "branch", c: "commit", f: "file", s: "skill", n: "fragment" };
 const KIND_ORDER: (string | null)[] = [null, "b", "c", "f", "s", "n"];
@@ -96,6 +96,8 @@ export interface AtQuery {
   to: number;
   letter: string | null;
   query: string;
+  /** 行頭か空白の直後の `/` で始めたスキルの補完 */
+  slash?: boolean;
 }
 
 /** カーソル直前の `@` 補完の問い合わせを取り出す。`@c リトライ` のように種類を指定すると空白も含められる */
@@ -109,6 +111,12 @@ export function findAtQuery(lineBefore: string, lineFrom: number): AtQuery | nul
   if (plain) {
     const from = lineFrom + plain.index + plain[1].length;
     return { from, to: lineFrom + lineBefore.length, letter: null, query: plain[2] };
+  }
+  // `src/lib` や `https://` のように語の途中の `/` では出さない
+  const slash = /(^|\s)\/([^\s/@[\]()]{0,60})$/.exec(lineBefore);
+  if (slash) {
+    const from = lineFrom + slash.index + slash[1].length;
+    return { from, to: lineFrom + lineBefore.length, letter: "s", query: slash[2], slash: true };
   }
   return null;
 }
@@ -270,8 +278,9 @@ class AtPopup {
     document.body.appendChild(this.dom);
   }
 
+  /** 見えているときだけキー操作を奪う（`/` の候補がなく隠しているときは素通しにする） */
   get open() {
-    return this.active !== null;
+    return this.active !== null && !this.dom.hidden;
   }
 
   update(u: ViewUpdate) {
@@ -285,7 +294,7 @@ class AtPopup {
     }
     const prev = this.active;
     this.active = q;
-    if (!prev || prev.letter !== q.letter || prev.query !== q.query || prev.from !== q.from) this.fetch();
+    if (!prev || prev.letter !== q.letter || prev.query !== q.query || prev.from !== q.from || prev.slash !== q.slash) this.fetch();
     else this.position();
   }
 
@@ -383,6 +392,11 @@ class AtPopup {
   render() {
     const q = this.active;
     if (!q) return;
+    // `/` はパスや区切りとしてもよく打つので、スキルが見つからないときは何も出さない
+    if (q.slash && !this.items.length) {
+      this.dom.hidden = true;
+      return;
+    }
     const tabs = h(
       "div",
       { class: "at-tabs" },
@@ -595,7 +609,7 @@ export function createEditor(parent: HTMLElement, opts: EditorOptions): DraftEdi
     vimSlot.of(vimExt()),
     keymap.of([...defaultKeymap.filter((b) => b.key !== "Mod-Enter"), ...historyKeymap]),
     EditorView.lineWrapping,
-    placeholder("1行目がタイトルになります。@ で参照・断片を挿入"),
+    placeholder("1行目がタイトルになります。@ で参照・断片、/ でスキルを挿入"),
     titleLine,
     chips,
     at,

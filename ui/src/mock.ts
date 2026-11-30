@@ -232,9 +232,11 @@ function search(kind: Kind, q: string, limit: number): Candidate[] {
     });
   } else if (kind === "skill") {
     out = skills.flatMap((s) => {
-      const hl = fuzzy(q, s.name);
+      const hl = fuzzy(q.replace(/^\//, ""), s.name);
       if (!hl) return [];
-      return [cand({ kind, section: "スキル", label: s.name, labelHighlights: hl, repo: s.repo || null, insert: tok("s", s.repo, s.name, s.name) })];
+      const label = `/${s.name}`;
+      const labelHighlights = hl.map(([a, b]) => [a + 1, b + 1] as [number, number]);
+      return [cand({ kind, section: "スキル", label, labelHighlights, repo: s.repo || null, insert: tok("s", s.repo, s.name, label) })];
     });
   } else {
     out = fragments
