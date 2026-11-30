@@ -18,7 +18,7 @@ use crate::fuzzy::{fuzzy_match, substring_terms};
 use crate::git::RepoIndex;
 use crate::skills::Skill;
 use crate::store::{Fragment, Status};
-use crate::title::display_title;
+use crate::title::title_from_body;
 use crate::token::{parse_tokens, render_for_send, RefKind, RefToken, RenderMode};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -85,8 +85,6 @@ pub struct Candidate {
     pub detail_highlights: Vec<[usize; 2]>,
     pub fragment_id: Option<String>,
     pub pinned: bool,
-    /// Shift+Enter で断片としても保存するときのタイトル
-    pub suggested_title: Option<String>,
     /// ツリー表示用のコミットの情報（`@c` で種類をコミットに絞ったときだけ）
     pub commit: Option<CommitNode>,
 }
@@ -164,8 +162,8 @@ fn sort_scored(v: &mut [Scored]) {
     });
 }
 
-fn fragment_search_text(f: &Fragment) -> String {
-    format!("{}\n{}", display_title(f, &[]), render_for_send(&f.body, &RenderMode::Labels))
+fn fragment_search_text(f: &Fragment, indexes: &[&RepoIndex]) -> String {
+    format!("{}\n{}", title_from_body(&f.body, indexes), render_for_send(&f.body, &RenderMode::Labels))
 }
 
 fn preview(body: &str) -> String {
@@ -178,11 +176,11 @@ fn preview(body: &str) -> String {
     s
 }
 
-fn fragment_candidate(f: &Fragment, section: &str) -> Candidate {
+fn fragment_candidate(f: &Fragment, section: &str, indexes: &[&RepoIndex]) -> Candidate {
     Candidate {
         kind: Kind::Fragment,
         section: section.to_string(),
-        label: display_title(f, &[]),
+        label: title_from_body(&f.body, indexes),
         detail: Some(preview(&f.body)),
         repo: None,
         time: Some(f.updated_at / 1000),
@@ -191,7 +189,6 @@ fn fragment_candidate(f: &Fragment, section: &str) -> Candidate {
         detail_highlights: vec![],
         fragment_id: Some(f.id.clone()),
         pinned: f.pinned,
-        suggested_title: None,
         commit: None,
     }
 }
@@ -231,7 +228,6 @@ fn search_kind(ctx: &CompleteContext, kind: Kind, query: &str, recent: &HashMap<
                             detail_highlights: vec![],
                             fragment_id: None,
                             pinned: false,
-                            suggested_title: Some(b.name.clone()),
                             commit: None,
                         },
                     });
@@ -261,7 +257,6 @@ fn search_kind(ctx: &CompleteContext, kind: Kind, query: &str, recent: &HashMap<
                             detail_highlights: detail_hl,
                             fragment_id: None,
                             pinned: false,
-                            suggested_title: Some(c.subject.clone()),
                             commit: None,
                         },
                     });
@@ -316,7 +311,6 @@ fn search_kind(ctx: &CompleteContext, kind: Kind, query: &str, recent: &HashMap<
                         detail_highlights: positions_to_ranges(&pos),
                         fragment_id: None,
                         pinned: false,
-                        suggested_title: Some(path.to_string()),
                         commit: None,
                     },
                 });
@@ -348,7 +342,6 @@ fn search_kind(ctx: &CompleteContext, kind: Kind, query: &str, recent: &HashMap<
                         detail_highlights: vec![],
                         fragment_id: None,
                         pinned: false,
-                        suggested_title: Some(s.name.clone()),
                         commit: None,
                     },
                 });
@@ -359,15 +352,13 @@ fn search_kind(ctx: &CompleteContext, kind: Kind, query: &str, recent: &HashMap<
                 if q.is_empty() && f.status == Status::Archived {
                     continue;
                 }
-                let text = fragment_search_text(f);
+                let text = fragment_search_text(f, &ctx.indexes);
                 if substring_terms(q, &text).is_none() {
                     continue;
                 }
-                let title = display_title(f, &[]);
-                let label_hl = substring_terms(q, &title).unwrap_or_default();
                 let section = if f.status == Status::Archived { "断片（アーカイブ）" } else { "断片" };
-                let mut cand = fragment_candidate(f, section);
-                cand.label_highlights = label_hl;
+                let mut cand = fragment_candidate(f, section, &ctx.indexes);
+                cand.label_highlights = substring_terms(q, &cand.label).unwrap_or_default();
                 out.push(Scored {
                     recent: f.last_used_at.unwrap_or(0),
                     tier: (f.status == Status::Active) as i64 * 2 + f.pinned as i64,
@@ -465,7 +456,6 @@ fn commit_graph(ctx: &CompleteContext, query: &str, limit: usize) -> Vec<Candida
                 detail_highlights: detail_hl,
                 fragment_id: None,
                 pinned: false,
-                suggested_title: Some(c.subject.clone()),
                 commit: Some(CommitNode { sha: c.sha.clone(), parents, refs: c.refs.clone() }),
             });
         }
@@ -491,8 +481,8 @@ pub fn complete(ctx: &CompleteContext, kind: Option<Kind>, query: &str, limit: u
                     continue;
                 }
             }
-            if let Some(hl) = substring_terms(q, &fragment_search_text(f)) {
-                let mut c = fragment_candidate(f, "断片（ピン留め）");
+            if let Some(hl) = substring_terms(q, &fragment_search_text(f, &ctx.indexes)) {
+                let mut c = fragment_candidate(f, "断片（ピン留め）", &ctx.indexes);
                 let _ = hl;
                 c.label_highlights = substring_terms(q, &c.label).unwrap_or_default();
                 // 参照1つだけの断片は参照そのものとして見せる
@@ -549,7 +539,6 @@ pub fn complete(ctx: &CompleteContext, kind: Option<Kind>, query: &str, limit: u
                             detail_highlights: vec![],
                             fragment_id: None,
                             pinned: false,
-                            suggested_title: None,
                             commit: None,
                         });
                     }
@@ -694,10 +683,10 @@ mod tests {
         let idx = index();
         let s = crate::Store::open_in_memory().unwrap();
         let tok = RefToken::new(RefKind::Commit, "api", "a1b2c3d4", "a1b2c3d").encode();
-        let pinned = s.create_fragment("ws", &tok, Some("リトライ処理を入れたコミット")).unwrap();
+        let pinned = s.create_fragment("ws", &tok).unwrap();
         s.set_pinned(&pinned.id, true).unwrap();
-        s.create_fragment("ws", "観点メモ：境界値と異常系も見る", None).unwrap();
-        let archived = s.create_fragment("ws", "古いリトライのメモ", None).unwrap();
+        s.create_fragment("ws", "観点メモ：境界値と異常系も見る").unwrap();
+        let archived = s.create_fragment("ws", "古いリトライのメモ").unwrap();
         s.set_status(&archived.id, Status::Archived).unwrap();
         let frags = s.list_fragments("ws", None).unwrap();
 

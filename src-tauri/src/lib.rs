@@ -70,20 +70,14 @@ fn list_fragments(app: State<'_, App>, workspace_id: String) -> CmdResult<Vec<Fr
 }
 
 #[tauri::command]
-fn create_fragment(app: State<'_, App>, workspace_id: String, body: String, title: Option<String>) -> CmdResult<FragmentView> {
-    let f = app.store().create_fragment(&workspace_id, &body, title.as_deref()).map_err(err)?;
+fn create_fragment(app: State<'_, App>, workspace_id: String, body: String) -> CmdResult<FragmentView> {
+    let f = app.store().create_fragment(&workspace_id, &body).map_err(err)?;
     Ok(app.view(f))
 }
 
 #[tauri::command]
 fn update_body(app: State<'_, App>, id: String, body: String) -> CmdResult<FragmentView> {
     let f = app.store().update_body(&id, &body).map_err(err)?;
-    Ok(app.view(f))
-}
-
-#[tauri::command]
-fn set_title(app: State<'_, App>, id: String, title: Option<String>) -> CmdResult<FragmentView> {
-    let f = app.store().set_title(&id, title.as_deref()).map_err(err)?;
     Ok(app.view(f))
 }
 
@@ -195,6 +189,23 @@ fn hide_window(handle: AppHandle) -> CmdResult<()> {
         w.hide().map_err(err)?;
     }
     Ok(())
+}
+
+// ---- 画面の設定 ---------------------------------------------------------------
+
+/// 画面の設定は `kv` に `ui.` を付けて置く（ホットキーなどアプリ本体の設定と混ざらないように）
+fn ui_setting_key(key: &str) -> String {
+    format!("ui.{key}")
+}
+
+#[tauri::command]
+fn get_ui_setting(app: State<'_, App>, key: String) -> CmdResult<Option<String>> {
+    app.store().get_kv(&ui_setting_key(&key)).map_err(err)
+}
+
+#[tauri::command]
+fn set_ui_setting(app: State<'_, App>, key: String, value: String) -> CmdResult<()> {
+    app.store().set_kv(&ui_setting_key(&key), &value).map_err(err)
 }
 
 #[tauri::command]
@@ -372,7 +383,6 @@ pub fn run() {
             list_fragments,
             create_fragment,
             update_body,
-            set_title,
             set_pinned,
             set_status,
             duplicate,
@@ -385,6 +395,8 @@ pub fn run() {
             refresh_repos,
             hide_window,
             repo_status,
+            get_ui_setting,
+            set_ui_setting,
         ])
         .run(tauri::generate_context!())
         .expect("アプリを起動できませんでした");

@@ -19,7 +19,6 @@ export interface Workspace {
 export interface Fragment {
   id: string;
   workspaceId: string;
-  title: string | null;
   body: string;
   status: Status;
   pinned: boolean;
@@ -28,9 +27,8 @@ export interface Fragment {
   lastUsedAt: number | null;
   lastSentAt: number | null;
   lastSentTo: string | null;
-  /** 確定済みタイトル、なければ提案 */
+  /** 本文の1行目から作ったタイトル（コミットメッセージと同じ扱い） */
   displayTitle: string;
-  suggestedTitle: string;
 }
 
 export interface Candidate {
@@ -45,7 +43,6 @@ export interface Candidate {
   detailHighlights: [number, number][];
   fragmentId: string | null;
   pinned: boolean;
-  suggestedTitle: string | null;
   /** `@c` のツリー表示用（種類をコミットに絞ったときだけ） */
   commit: CommitNode | null;
 }
@@ -89,9 +86,8 @@ export interface Backend {
   pickCodeWorkspace(): Promise<string | null>;
 
   listFragments(workspaceId: string): Promise<Fragment[]>;
-  createFragment(workspaceId: string, body: string, title: string | null): Promise<Fragment>;
+  createFragment(workspaceId: string, body: string): Promise<Fragment>;
   updateBody(id: string, body: string): Promise<Fragment>;
-  setTitle(id: string, title: string | null): Promise<Fragment>;
   setPinned(id: string, pinned: boolean): Promise<Fragment>;
   setStatus(id: string, status: Status): Promise<Fragment>;
   duplicate(id: string): Promise<Fragment>;
@@ -107,6 +103,9 @@ export interface Backend {
   refreshRepos(): Promise<void>;
   hideWindow(): Promise<void>;
   setExpanded(expanded: boolean): Promise<void>;
+  /** 画面の設定（Vim モードなど）。設定 DB に保存する */
+  getUiSetting(key: string): Promise<string | null>;
+  setUiSetting(key: string, value: string): Promise<void>;
 
   /** バックエンドからの通知 */
   onSummoned(cb: (s: AppState) => void): void;
@@ -131,9 +130,8 @@ async function tauriBackend(): Promise<Backend> {
       return typeof r === "string" ? r : null;
     },
     listFragments: (workspaceId) => invoke("list_fragments", { workspaceId }),
-    createFragment: (workspaceId, body, title) => invoke("create_fragment", { workspaceId, body, title }),
+    createFragment: (workspaceId, body) => invoke("create_fragment", { workspaceId, body }),
     updateBody: (id, body) => invoke("update_body", { id, body }),
-    setTitle: (id, title) => invoke("set_title", { id, title }),
     setPinned: (id, pinned) => invoke("set_pinned", { id, pinned }),
     setStatus: (id, status) => invoke("set_status", { id, status }),
     duplicate: (id) => invoke("duplicate", { id }),
@@ -149,6 +147,8 @@ async function tauriBackend(): Promise<Backend> {
       const w = getCurrentWindow();
       await w.setSize(expanded ? new LogicalSize(1100, 720) : new LogicalSize(640, 420));
     },
+    getUiSetting: (key) => invoke("get_ui_setting", { key }),
+    setUiSetting: (key, value) => invoke("set_ui_setting", { key, value }),
     onSummoned(cb) {
       listen<AppState>("summoned", (e) => cb(e.payload));
     },

@@ -4,7 +4,7 @@ use anyhow::Result;
 use drafter_core::git::RepoCache;
 use drafter_core::skills::{default_skill_dirs, scan_skill_dir, Skill};
 use drafter_core::store::{Fragment, Store};
-use drafter_core::title::{display_title, suggest_title};
+use drafter_core::title::title_from_body;
 use drafter_core::workspace::{RepoSpec, Workspace};
 use drafter_core::RepoIndex;
 use drafter_os::{Platform, TargetWindow};
@@ -50,8 +50,8 @@ pub struct AppStateView {
 pub struct FragmentView {
     #[serde(flatten)]
     pub fragment: Fragment,
+    /// 本文の1行目から作ったタイトル
     pub display_title: String,
-    pub suggested_title: String,
 }
 
 fn key(spec: &RepoSpec) -> String {
@@ -187,8 +187,7 @@ impl App {
         let indexes = self.workspace_indexes(&f.workspace_id);
         let refs: Vec<&RepoIndex> = indexes.iter().map(|i| i.as_ref()).collect();
         FragmentView {
-            display_title: display_title(&f, &refs),
-            suggested_title: suggest_title(&f.body, &refs),
+            display_title: title_from_body(&f.body, &refs),
             fragment: f,
         }
     }
@@ -198,8 +197,7 @@ impl App {
         let refs: Vec<&RepoIndex> = indexes.iter().map(|i| i.as_ref()).collect();
         list.into_iter()
             .map(|f| FragmentView {
-                display_title: display_title(&f, &refs),
-                suggested_title: suggest_title(&f.body, &refs),
+                display_title: title_from_body(&f.body, &refs),
                 fragment: f,
             })
             .collect()
@@ -355,9 +353,9 @@ mod tests {
         assert_eq!(file.label, "auth.ts");
 
         let body = format!("{} の修正は {} を参考に", file.insert, commit.insert);
-        let f = app.store().create_fragment(&ws.id, &body, None).unwrap();
+        let f = app.store().create_fragment(&ws.id, &body).unwrap();
         let view = app.view(f.clone());
-        assert_eq!(view.suggested_title, format!("auth.ts の修正は {} を参考に", commit.label));
+        assert_eq!(view.display_title, format!("auth.ts の修正は {} を参考に", commit.label));
 
         // 送信：呼び出し元に貼り付けて記録し、アーカイブする
         app.set_target(target.clone());
