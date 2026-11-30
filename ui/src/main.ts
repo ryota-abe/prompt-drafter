@@ -83,14 +83,13 @@ async function flushSave() {
     const local = ui.fragments.find((x) => x.id === f.id);
     upsert({ ...f, body: local?.body ?? f.body });
     renderNav();
-    renderTitle();
   }
 }
 
 // ---- 断片の操作 ---------------------------------------------------------------
 
 function isEmpty(f: Fragment) {
-  return !f.body.trim() && !f.title;
+  return !f.body.trim();
 }
 
 async function selectFragment(id: string | null, focus = true) {
@@ -106,7 +105,7 @@ async function selectFragment(id: string | null, focus = true) {
   if (focus) editor.focus();
 }
 
-async function newFragment(body = "", title: string | null = null, open = true) {
+async function newFragment(body = "", open = true) {
   const ws = ui.app.currentWorkspaceId;
   if (!ws) {
     openSettings(null);
@@ -117,7 +116,7 @@ async function newFragment(body = "", title: string | null = null, open = true) 
     editor.focus();
     return;
   }
-  const f = await guard(backend.createFragment(ws, body, title));
+  const f = await guard(backend.createFragment(ws, body));
   if (!f) return;
   upsert(f);
   if (open) {
@@ -198,7 +197,7 @@ async function selectionToFragment() {
     toast("選択範囲がありません");
     return;
   }
-  await newFragment(text, null, false);
+  await newFragment(text, false);
 }
 
 async function loadWorkspace(focus = true) {
@@ -236,7 +235,7 @@ function renderHeader() {
       const st = ui.app.repoStatus.find((s) => s.repo === r.name && s.source === r.source);
       const state = st?.state ?? "pending";
       const title = state === "error" ? `取得に失敗: ${st?.message ?? ""}` : state === "ready" ? `${r.source}（${fullTime(st?.indexedAt ?? 0)}に取得）` : `${r.source}（取得中）`;
-      return h("span", { class: `repo-pill mono state-${state}`, title }, r.name);
+      return h("span", { class: `repo-pill mono state-${state}`, title, "data-tauri-drag-region": true }, r.name);
     }),
   );
   const f = current();
@@ -249,17 +248,7 @@ function renderHeader() {
   arch.hidden = !f || f.status === "archived";
   $("#expand-button").setAttribute("aria-label", ui.expanded ? "小さくする" : "広げる");
   $("#expand-button").title = ui.expanded ? "小さくする" : "広げる";
-  renderTitle();
   renderWsMenu();
-}
-
-function renderTitle() {
-  const f = current();
-  const input = $<HTMLInputElement>("#title-input");
-  if (document.activeElement === input) return;
-  input.disabled = !f;
-  input.value = f?.title ?? "";
-  input.placeholder = f ? f.suggestedTitle : "";
 }
 
 function renderWsMenu() {
@@ -292,23 +281,31 @@ function isShort(f: Fragment) {
 
 function leadToken(f: Fragment) {
   const t = parseTokens(f.body.trim());
-  return t.length && t[0].from === 0 ? t[0].token : null;
+  return t.length && t[0].from === 0 ? t[0] : null;
+}
+
+/** タイトル（1行目）より後ろの本文を1行に詰めたもの。1行しかなければ本文全体 */
+function previewText(f: Fragment) {
+  const lines = renderLabels(f.body).trim().split("\n");
+  const rest = lines.slice(1).join(" ").replace(/\s+/g, " ").trim();
+  return rest || lines[0].replace(/\s+/g, " ").trim();
 }
 
 function rowContent(f: Fragment) {
   const lead = leadToken(f);
   if (isShort(f)) {
-    return [
-      lead ? h("span", { class: "mono lead" }, lead.label) : null,
-      lead?.label === f.displayTitle ? null : h("span", { class: "row-title" }, f.displayTitle),
-    ];
+    if (!lead) return [h("span", { class: "row-title" }, f.displayTitle)];
+    // 先頭の参照はチップ風に、続きはそのまま（参照だけの断片はタイトル＝件名やパスを添える）
+    const rest = renderLabels(f.body.trim().slice(lead.to)).trim();
+    const second = rest || (f.displayTitle === lead.token.label ? "" : f.displayTitle);
+    return [h("span", { class: "mono lead" }, lead.token.label), second ? h("span", { class: "row-title" }, second) : null];
   }
   const sent = f.status === "archived" && f.lastSentAt;
   return [
     h("span", { class: "row-title" }, f.displayTitle),
     h("span", { class: "row-preview" }, [
       timeEl(sent ? f.lastSentAt! : f.updatedAt),
-      `${sent ? `に${f.lastSentTo ?? ""}へ送信` : ""} · ${renderLabels(f.body).replace(/\s+/g, " ").trim()}`,
+      `${sent ? `に${f.lastSentTo ?? ""}へ送信` : ""} · ${previewText(f)}`,
     ]),
   ];
 }
@@ -376,7 +373,7 @@ function renderNav() {
   nav.replaceChildren(head, body, foot);
 }
 
-// ---- 描画：エディタ周り・フッター ---------------------------------------------
+// ---- 描画：エディタ周り・送信ボタン ---------------------------------------------
 
 function renderBanner() {
   const f = current();
@@ -393,14 +390,16 @@ function renderBanner() {
   );
 }
 
-function renderFooter() {
+function renderSend() {
   const dest = ui.app.target?.displayName ?? "呼び出し元";
-  $("#dest").replaceChildren("送信先 ", h("strong", { title: ui.app.target?.title ?? "" }, dest), h("span", { class: "hide-narrow" }, " · Ctrl+Shift+Enter 残して送信"));
+  const main = $<HTMLButtonElement>("#send-main");
+  main.textContent = `${dest}に送信`;
+  main.title = `${ui.app.target?.title ?? dest} に送信してアーカイブ（Ctrl+Enter）`;
   const menu = $("#send-menu");
   menu.hidden = !ui.sendMenuOpen;
   $("#send-more").setAttribute("aria-expanded", String(ui.sendMenuOpen));
   const disabled = !current();
-  $<HTMLButtonElement>("#send-main").disabled = disabled;
+  main.disabled = disabled;
   $<HTMLButtonElement>("#send-more").disabled = disabled;
 }
 
@@ -408,7 +407,7 @@ function render() {
   renderHeader();
   renderNav();
   renderBanner();
-  renderFooter();
+  renderSend();
 }
 
 // ---- Ctrl+P：断片の切り替え ----------------------------------------------------
@@ -459,11 +458,12 @@ function switchItems(): SwitchItem[] {
   const items: SwitchItem[] = [];
   const toItem = (section: string) => (f: Fragment): SwitchItem => {
     const lead = isShort(f) ? leadToken(f) : null;
+    const rest = lead ? renderLabels(f.body.trim().slice(lead.to)).trim() : "";
     return {
       section,
-      label: f.displayTitle,
-      mono: lead?.label,
-      sub: isShort(f) ? "" : ` · ${renderLabels(f.body).replace(/\s+/g, " ").trim()}`,
+      label: !lead ? f.displayTitle : rest || (f.displayTitle === lead.token.label ? "" : f.displayTitle),
+      mono: lead?.token.label,
+      sub: isShort(f) ? "" : ` · ${previewText(f)}`,
       time: isShort(f) ? undefined : f.updatedAt,
       fragmentId: f.id,
     };
@@ -559,7 +559,7 @@ async function openSwitchItem() {
   if (!it) return;
   closeSwitcher(false);
   if (it.clip) {
-    await newFragment(it.clip, null, true);
+    await newFragment(it.clip, true);
   } else if (it.fragmentId) {
     ui.filter = switcher.filter;
     await selectFragment(it.fragmentId);
@@ -716,8 +716,6 @@ function onKey(e: KeyboardEvent) {
     if (ui.wsMenuOpen || ui.sendMenuOpen) {
       ui.wsMenuOpen = ui.sendMenuOpen = false;
       render();
-    } else if (document.activeElement === $("#title-input")) {
-      return;
     } else {
       e.preventDefault();
       flushSave().then(() => backend.hideWindow());
@@ -736,9 +734,8 @@ function shell() {
         <button id="ws-button" class="ws-button" type="button" aria-haspopup="menu"></button>
         <div id="ws-menu" class="menu" role="menu" hidden></div>
       </div>
-      <span id="repo-chips" class="repo-chips"></span>
-      <span class="slash" aria-hidden="true">/</span>
-      <input id="title-input" class="title-input" type="text" aria-label="タイトル（Enter で確定）" title="Enter でタイトルを確定" />
+      <span id="repo-chips" class="repo-chips" data-tauri-drag-region></span>
+      <div class="drag-spacer" data-tauri-drag-region></div>
       <button id="pin-button" class="icon-button" type="button"></button>
       <button id="archive-button" class="icon-button text" type="button" title="アーカイブ">アーカイブ</button>
       <button id="expand-button" class="icon-button" type="button">
@@ -750,19 +747,16 @@ function shell() {
       <section id="pane">
         <div id="banner" class="banner" hidden></div>
         <div id="editor"></div>
+        <span class="send-wrap">
+          <button id="send-main" class="send-main" type="button"></button>
+          <button id="send-more" class="send-more" type="button" aria-label="送信オプション" aria-haspopup="menu">▾</button>
+          <div id="send-menu" class="menu up" role="menu" hidden>
+            <button class="menu-item" role="menuitem" id="send-archive" type="button"><span>送信してアーカイブ</span><kbd>Ctrl+Enter</kbd></button>
+            <button class="menu-item" role="menuitem" id="send-keep" type="button"><span>残して送信</span><kbd>Ctrl+Shift+Enter</kbd></button>
+          </div>
+        </span>
       </section>
     </div>
-    <footer id="footer">
-      <span id="dest" class="dest"></span>
-      <span class="send-wrap">
-        <button id="send-main" class="send-main" type="button">送信してアーカイブ <span class="kbd-hint">Ctrl+Enter</span></button>
-        <button id="send-more" class="send-more" type="button" aria-label="送信オプション" aria-haspopup="menu">▾</button>
-        <div id="send-menu" class="menu up" role="menu" hidden>
-          <button class="menu-item" role="menuitem" id="send-archive" type="button"><span>送信してアーカイブ</span><kbd>Ctrl+Enter</kbd></button>
-          <button class="menu-item" role="menuitem" id="send-keep" type="button"><span>残して送信</span><kbd>Ctrl+Shift+Enter</kbd></button>
-        </div>
-      </span>
-    </footer>
     <div id="switcher" class="switcher" hidden>
       <div class="switch-backdrop"></div>
       <div class="switch-panel" role="dialog" aria-label="断片を切り替え">
@@ -814,37 +808,10 @@ function wire() {
     await guard(backend.setExpanded(ui.expanded));
     renderHeader();
   };
-  const title = $<HTMLInputElement>("#title-input");
-  const commitTitle = async () => {
-    const f = current();
-    if (!f) return;
-    const value = title.value.trim() || f.suggestedTitle;
-    if (value === f.title) return;
-    const u = await guard(backend.setTitle(f.id, value));
-    if (u) upsert(u);
-    renderNav();
-  };
-  title.addEventListener("keydown", (e) => {
-    if (e.key === "Enter" && !e.ctrlKey) {
-      e.preventDefault();
-      commitTitle().then(() => {
-        renderTitle();
-        editor.focus();
-      });
-    } else if (e.key === "Escape") {
-      e.preventDefault();
-      title.value = current()?.title ?? "";
-      editor.focus();
-    }
-  });
-  title.addEventListener("blur", () => {
-    if (title.value.trim() && title.value.trim() !== current()?.title) commitTitle();
-    setTimeout(renderTitle, 0);
-  });
   $("#send-main").onclick = () => send(false);
   $("#send-more").onclick = () => {
     ui.sendMenuOpen = !ui.sendMenuOpen;
-    renderFooter();
+    renderSend();
   };
   $("#send-archive").onclick = () => send(false);
   $("#send-keep").onclick = () => send(true);
@@ -856,7 +823,7 @@ function wire() {
     }
     if (ui.sendMenuOpen && !$(".send-wrap").contains(t)) {
       ui.sendMenuOpen = false;
-      renderFooter();
+      renderSend();
     }
   });
   const sw = $<HTMLInputElement>("#switch-input");
@@ -900,7 +867,7 @@ async function main() {
     backend,
     workspaceId: () => ui.app.currentWorkspaceId,
     onChange: scheduleSave,
-    onSaveAsFragment: (body, title) => newFragment(body, title, false),
+    onSaveAsFragment: (body) => newFragment(body, false),
     syncing,
   });
   wire();

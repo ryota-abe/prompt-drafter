@@ -1,6 +1,6 @@
 // CodeMirror 6 のエディタ。参照トークンをチップで表示し、`@` で補完する。
 
-import { EditorState, Prec } from "@codemirror/state";
+import { EditorState, Prec, StateField, type Text } from "@codemirror/state";
 import {
   Decoration,
   type DecorationSet,
@@ -16,6 +16,23 @@ import { defaultKeymap, history, historyKeymap } from "@codemirror/commands";
 import type { Backend, Candidate, Kind } from "./api";
 import { KIND_NAMES, type RefToken, TOKEN_RE, decodeTokenText } from "./tokens";
 import { h, highlight, timeEl } from "./dom";
+
+// ---- タイトル行 ---------------------------------------------------------------
+
+// コミットメッセージと同じく、空行を除いた1行目をタイトルとして扱う。見出しとわかるよう太字にする。
+function titleDecorations(doc: Text): DecorationSet {
+  for (let i = 1; i <= doc.lines; i++) {
+    const line = doc.line(i);
+    if (line.text.trim()) return Decoration.set([Decoration.line({ class: "cm-title-line" }).range(line.from)]);
+  }
+  return Decoration.none;
+}
+
+const titleLine = StateField.define<DecorationSet>({
+  create: (state) => titleDecorations(state.doc),
+  update: (deco, tr) => (tr.docChanged ? titleDecorations(tr.state.doc) : deco),
+  provide: (f) => EditorView.decorations.from(f),
+});
 
 // ---- チップ -----------------------------------------------------------------
 
@@ -98,7 +115,7 @@ export interface EditorOptions {
   workspaceId: () => string | null;
   onChange: (doc: string) => void;
   /** Shift+Enter：挿入と同時に断片としても保存する */
-  onSaveAsFragment: (body: string, title: string | null) => void;
+  onSaveAsFragment: (body: string) => void;
   /** 取得中のリポジトリがあるか（候補が空のときの表示用） */
   syncing: () => boolean;
 }
@@ -222,7 +239,7 @@ class AtPopup {
     const ws = this.opts.workspaceId();
     if (item.fragmentId) this.opts.backend.touchFragment(item.fragmentId);
     else if (ws) this.opts.backend.touchRef(ws, item.insert);
-    if (alsoSave && item.kind !== "fragment") this.opts.onSaveAsFragment(item.insert, item.suggestedTitle);
+    if (alsoSave && item.kind !== "fragment") this.opts.onSaveAsFragment(item.insert);
   }
 
   render() {
@@ -377,7 +394,8 @@ export function createEditor(parent: HTMLElement, opts: EditorOptions): DraftEdi
     popupKeys,
     keymap.of([...defaultKeymap.filter((b) => b.key !== "Mod-Enter"), ...historyKeymap]),
     EditorView.lineWrapping,
-    placeholder("ここにプロンプトを書く。@ で参照・断片を挿入"),
+    placeholder("1行目がタイトルになります。@ で参照・断片を挿入"),
+    titleLine,
     chips,
     at,
     EditorView.updateListener.of((u) => {
