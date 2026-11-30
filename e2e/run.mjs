@@ -111,11 +111,38 @@ await test("Ctrl+Shift+Enter は残して送信する", async (page) => {
   assert.ok((await page.textContent(".nav-filter")).includes("アーカイブ 3"));
 });
 
-await test("一覧のチェックでアーカイブする", async (page) => {
-  const rows = page.locator("#nav .row input[type=checkbox]");
-  const n = await rows.count();
-  await rows.nth(1).click();
-  await page.waitForFunction((n) => document.querySelectorAll("#nav .row input[type=checkbox]").length === n - 1, n);
+await test("一覧の行のホバーアイコンでアーカイブ・ピン留めする", async (page) => {
+  const rowCount = () => page.evaluate(() => document.querySelectorAll("#nav .row").length);
+  const archiveCount = async () => Number((await page.textContent(".nav-filter")).match(/\d+/)[0]);
+  const n = await rowCount();
+  const a = await archiveCount();
+  const row = page.locator("#nav .row").nth(1);
+  const archiveBtn = row.locator(".row-action[title=アーカイブ]");
+  assert.equal(await archiveBtn.isVisible(), false);
+  await row.hover();
+  assert.equal(await archiveBtn.isVisible(), true);
+  await archiveBtn.click();
+  await page.waitForFunction((n) => document.querySelectorAll("#nav .row").length === n - 1, n);
+  assert.equal(await archiveCount(), a + 1);
+
+  const last = page.locator("#nav .row").last();
+  const id = await last.getAttribute("data-id");
+  await last.hover();
+  await last.locator(".row-action[title=ピン留め]").click();
+  const pinned = page.locator(`#nav .row[data-id="${id}"]`);
+  await pinned.hover();
+  assert.equal(await pinned.locator(".row-action[aria-pressed=true]").getAttribute("title"), "ピン留めを外す");
+  assert.ok((await page.textContent("#nav .nav-body")).startsWith("ピン留め"));
+});
+
+await test("アーカイブ一覧のホバーアイコンで作業中に戻す", async (page) => {
+  await page.click(".nav-filter");
+  const n = await page.evaluate(() => document.querySelectorAll("#nav .row").length);
+  const row = page.locator("#nav .row").first();
+  await row.hover();
+  await row.locator(".row-action[title=作業中に戻す]").click();
+  await page.waitForFunction((n) => document.querySelectorAll("#nav .row").length === n - 1, n);
+  assert.ok((await page.textContent(".nav-filter")).includes("作業中に戻る"));
 });
 
 await test("Ctrl+P で断片を検索して開く", async (page) => {
