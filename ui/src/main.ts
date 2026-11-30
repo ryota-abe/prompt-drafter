@@ -1,6 +1,6 @@
 import "./style.css";
 import { type AppState, type Backend, type Fragment, type RepoStatus, type Workspace, createBackend, inTauri } from "./api";
-import { type DraftEditor, createEditor, pinSvg } from "./editor";
+import { type DraftEditor, type VimMode, createEditor, pinSvg } from "./editor";
 import { h, relativeTime } from "./dom";
 import { parseTokens, renderLabels } from "./tokens";
 
@@ -15,6 +15,8 @@ interface UiState {
   expanded: boolean;
   sendMenuOpen: boolean;
   wsMenuOpen: boolean;
+  /** Vim のモード。Vim を切っているときは null */
+  vimMode: VimMode | null;
 }
 
 let backend: Backend;
@@ -28,6 +30,7 @@ const ui: UiState = {
   expanded: false,
   sendMenuOpen: false,
   wsMenuOpen: false,
+  vimMode: null,
 };
 
 const $ = <T extends HTMLElement>(sel: string) => document.querySelector(sel) as T;
@@ -400,6 +403,34 @@ function renderFooter() {
   const disabled = !current();
   $<HTMLButtonElement>("#send-main").disabled = disabled;
   $<HTMLButtonElement>("#send-more").disabled = disabled;
+  renderVimToggle();
+}
+
+// ---- Vim --------------------------------------------------------------------
+
+const VIM_SETTING = "vim";
+const VIM_MODE_LABELS: Record<VimMode, string> = {
+  normal: "NORMAL",
+  insert: "INSERT",
+  visual: "VISUAL",
+  "visual-line": "V-LINE",
+  "visual-block": "V-BLOCK",
+  replace: "REPLACE",
+};
+
+function renderVimToggle() {
+  const b = $<HTMLButtonElement>("#vim-toggle");
+  const m = ui.vimMode;
+  b.textContent = m ? VIM_MODE_LABELS[m] : "Vim";
+  b.className = "vim-toggle" + (m ? ` on mode-${m.startsWith("visual") ? "visual" : m}` : "");
+  b.setAttribute("aria-pressed", String(m !== null));
+  b.title = m ? "Vim のキー操作：オン（クリックで切る）" : "Vim のキー操作：オフ（クリックで使う）";
+}
+
+async function setVim(on: boolean, save = true) {
+  editor.setVim(on);
+  renderVimToggle();
+  if (save) await guard(backend.setUiSetting(VIM_SETTING, on ? "on" : "off"));
 }
 
 function render() {
@@ -690,24 +721,31 @@ function onKey(e: KeyboardEvent) {
   if ($<HTMLDialogElement>("#settings").open) return;
   const ctrl = e.ctrlKey || e.metaKey;
   const key = e.key.toLowerCase();
-  if (ctrl && e.key === "Enter") {
+  // アプリの操作はエディタ（Vim の Ctrl+B や Ctrl+N など）より優先する
+  const handled = () => {
     e.preventDefault();
+    e.stopPropagation();
+  };
+  if (ctrl && e.key === "Enter") {
+    handled();
     send(e.shiftKey);
   } else if (ctrl && key === "p") {
-    e.preventDefault();
+    handled();
     openSwitcher();
   } else if (ctrl && key === "n") {
-    e.preventDefault();
+    handled();
     newFragment();
   } else if (ctrl && key === "b") {
-    e.preventDefault();
+    handled();
     ui.listHidden = !ui.listHidden;
     render();
   } else if (ctrl && e.shiftKey && key === "s") {
-    e.preventDefault();
+    handled();
     selectionToFragment();
   } else if (e.key === "Escape") {
     if (editor.popupOpen()) return;
+    // Vim の挿入・ビジュアルモードや `:` の入力中は、Esc で小窓を隠さず Vim に渡す
+    if (editor.view.dom.contains(document.activeElement) && editor.vimWantsEscape()) return;
     if (ui.wsMenuOpen || ui.sendMenuOpen) {
       ui.wsMenuOpen = ui.sendMenuOpen = false;
       render();
@@ -749,6 +787,7 @@ function shell() {
     </div>
     <footer id="footer">
       <span id="dest" class="dest"></span>
+      <button id="vim-toggle" class="vim-toggle" type="button">Vim</button>
       <span class="send-wrap">
         <button id="send-main" class="send-main" type="button">送信してアーカイブ <span class="kbd-hint">Ctrl+Enter</span></button>
         <button id="send-more" class="send-more" type="button" aria-label="送信オプション" aria-haspopup="menu">▾</button>
@@ -841,6 +880,10 @@ function wire() {
     ui.sendMenuOpen = !ui.sendMenuOpen;
     renderFooter();
   };
+  $("#vim-toggle").onclick = () => {
+    setVim(!editor.vimEnabled());
+    editor.focus();
+  };
   $("#send-archive").onclick = () => send(false);
   $("#send-keep").onclick = () => send(true);
   document.addEventListener("mousedown", (e) => {
@@ -897,10 +940,21 @@ async function main() {
     onChange: scheduleSave,
     onSaveAsFragment: (body, title) => newFragment(body, title, false),
     syncing,
+    onVimMode(mode) {
+      ui.vimMode = mode;
+      renderVimToggle();
+    },
+    onVimWrite: () => {
+      flushSave().then(() => toast("保存しました"));
+    },
+    onVimQuit: () => {
+      flushSave().then(() => backend.hideWindow());
+    },
   });
   wire();
   backend.onSummoned(onSummoned);
   backend.onIndexUpdated(onIndexUpdated);
+  if ((await guard(backend.getUiSetting(VIM_SETTING))) === "on") await setVim(true, false);
   ui.app = await backend.getState();
   await loadWorkspace();
   if (!ui.app.workspaces.length) openSettings(null);

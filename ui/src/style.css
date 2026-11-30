@@ -19,6 +19,7 @@
   --warn-line: #f0d9a0;
   --warn-fg: #6b4e12;
   --danger: #b3261e;
+  --sel: #cfdaf6;
   --shadow: 0 8px 24px rgba(0, 0, 0, 0.14);
   --sans: "Yu Gothic UI", "Meiryo UI", "Noto Sans JP", "Noto Sans CJK JP", system-ui, sans-serif;
   --mono: "Cascadia Mono", "JetBrains Mono", Consolas, "Noto Sans Mono CJK JP", monospace;
@@ -45,6 +46,7 @@
     --warn-line: #6b5520;
     --warn-fg: #f0d9a0;
     --danger: #ff8a80;
+    --sel: #34467a;
     --shadow: 0 8px 24px rgba(0, 0, 0, 0.5);
     color-scheme: dark;
   }
@@ -512,6 +514,65 @@ body.expanded #editor .cm-content {
 .dest strong {
   color: var(--text);
 }
+/* ---- Vim ---- */
+.vim-toggle {
+  flex: none;
+  min-width: 64px;
+  min-height: 24px;
+  padding: 2px 8px;
+  border: 1px solid var(--line-strong);
+  border-radius: 4px;
+  background: transparent;
+  color: var(--muted);
+  font-family: var(--mono);
+  font-size: 11px;
+  letter-spacing: 0.02em;
+}
+.vim-toggle:hover {
+  background: var(--panel-2);
+}
+.vim-toggle.on {
+  border-color: transparent;
+  background: var(--panel-2);
+  color: var(--text);
+  font-weight: 700;
+}
+.vim-toggle.mode-insert {
+  background: var(--chip-bg);
+  color: var(--chip-fg);
+}
+.vim-toggle.mode-visual,
+.vim-toggle.mode-replace {
+  background: var(--warn-bg);
+  color: var(--warn-fg);
+}
+/* Vim では選択範囲を CodeMirror が描く（drawSelection） */
+.cm-editor .cm-selectionLayer .cm-selectionBackground {
+  background: var(--sel) !important;
+}
+/* カーソルがチップの上にあるとき */
+.cm-editor.vim-on-chip .cm-fat-cursor {
+  visibility: hidden;
+}
+.chip.vim-cursor {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+.cm-vim-panel {
+  padding: 2px 8px;
+  font-family: var(--mono);
+  font-size: 12px;
+  background: var(--panel);
+  color: var(--text);
+}
+.cm-vim-panel input {
+  border: none;
+  outline: none;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+}
+
 .send-wrap {
   display: flex;
   position: relative;

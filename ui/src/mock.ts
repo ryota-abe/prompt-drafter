@@ -224,8 +224,9 @@ export function mockBackend(): Backend {
     target: { handle: 1, title: "auth.ts - web - Cursor", app: "Cursor", displayName: "Cursor" },
     repoStatus: status(),
   });
-  const w = window as unknown as { __mockSent: { text: string; keep: boolean }[] };
+  const w = window as unknown as { __mockSent: { text: string; keep: boolean }[]; __mockHidden: number };
   w.__mockSent = [];
+  w.__mockHidden = 0;
   const api: Backend = {
     async getState() {
       return state();
@@ -311,8 +312,22 @@ export function mockBackend(): Backend {
       return history;
     },
     async refreshRepos() {},
-    async hideWindow() {},
+    async hideWindow() {
+      w.__mockHidden++;
+    },
     async setExpanded() {},
+    async getUiSetting(key) {
+      try {
+        return localStorage.getItem(`drafter.ui.${key}`);
+      } catch {
+        return null;
+      }
+    },
+    async setUiSetting(key, value) {
+      try {
+        localStorage.setItem(`drafter.ui.${key}`, value);
+      } catch {}
+    },
     onSummoned() {},
     onIndexUpdated() {},
   };
