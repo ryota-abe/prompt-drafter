@@ -73,17 +73,24 @@ export function highlight(text: string, ranges: [number, number][]): (Node | str
   return out;
 }
 
-export function relativeTime(ms: number, now = Date.now()): string {
-  const d = Math.max(0, now - ms);
-  const min = 60_000;
-  const hour = 60 * min;
-  const day = 24 * hour;
-  if (d < min) return "今";
-  if (d < hour) return `${Math.floor(d / min)}分前`;
-  if (d < day) return `${Math.floor(d / hour)}時間前`;
-  if (d < 2 * day) return "昨日";
-  if (d < 7 * day) return `${Math.floor(d / day)}日前`;
-  if (d < 30 * day) return `${Math.floor(d / (7 * day))}週間前`;
-  if (d < 365 * day) return `${Math.floor(d / (30 * day))}か月前`;
-  return `${Math.floor(d / (365 * day))}年前`;
+const pad = (n: number) => String(n).padStart(2, "0");
+
+/** 一覧用の短い表示。今日なら hh:mm、今年なら mm/dd、それより前は yyyy/mm/dd */
+export function shortTime(ms: number, now = Date.now()): string {
+  const d = new Date(ms);
+  const n = new Date(now);
+  if (d.getFullYear() !== n.getFullYear()) return `${d.getFullYear()}/${pad(d.getMonth() + 1)}/${pad(d.getDate())}`;
+  if (d.getMonth() !== n.getMonth() || d.getDate() !== n.getDate()) return `${pad(d.getMonth() + 1)}/${pad(d.getDate())}`;
+  return `${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
+/** ホバー用の詳細表示（yyyy/mm/dd hh:mm:ss） */
+export function fullTime(ms: number): string {
+  const d = new Date(ms);
+  return `${d.getFullYear()}/${pad(d.getMonth() + 1)}/${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+}
+
+/** 短い表示の `<time>` 要素。ホバーで詳細な日時を出す */
+export function timeEl(ms: number, attrs: Attrs = {}): HTMLTimeElement {
+  return h("time", { ...attrs, datetime: new Date(ms).toISOString(), title: fullTime(ms) }, shortTime(ms));
 }
