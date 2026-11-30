@@ -387,6 +387,7 @@ body.expanded #nav {
 }
 
 #pane {
+  position: relative;
   flex: 1;
   min-width: 0;
   display: flex;
@@ -439,7 +440,7 @@ body.expanded #nav {
   line-height: 2;
 }
 #editor .cm-content {
-  padding: 10px 6px;
+  padding: 10px 6px 64px;
   caret-color: var(--accent);
 }
 #editor .cm-cursor {
@@ -452,7 +453,7 @@ body.expanded #nav {
   color: var(--muted);
 }
 body.expanded #editor .cm-content {
-  padding: 16px 18px;
+  padding: 16px 18px 64px;
 }
 
 .chip {
@@ -470,32 +471,15 @@ body.expanded #editor .cm-content {
   color: var(--text-2);
 }
 
-/* ---- フッター ---- */
-#footer {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  height: 44px;
-  flex: none;
-  padding: 0 8px 0 14px;
-  border-top: 1px solid var(--line);
-  background: var(--panel);
-}
-.dest {
-  font-size: 11px;
-  color: var(--muted);
-  flex: 1;
-  min-width: 0;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-.dest strong {
-  color: var(--text);
-}
+/* ---- 送信ボタン（エディタ右下にフロート） ---- */
 .send-wrap {
   display: flex;
-  position: relative;
+  position: absolute;
+  right: 14px;
+  bottom: 14px;
+  z-index: 20;
+  border-radius: 6px;
+  box-shadow: var(--shadow);
 }
 .send-main,
 .send-more {
@@ -509,10 +493,6 @@ body.expanded #editor .cm-content {
   padding: 6px 12px;
   font-size: 12px;
   font-weight: 700;
-}
-.send-main .kbd-hint {
-  font-weight: 400;
-  opacity: 0.85;
 }
 .send-more {
   border-left: 1px solid var(--accent-2);
@@ -855,9 +835,6 @@ dialog textarea {
 }
 
 @media (max-width: 520px) {
-  .hide-narrow {
-    display: none;
-  }
   #nav {
     flex-basis: 160px;
   }
