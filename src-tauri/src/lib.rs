@@ -91,20 +91,14 @@ fn list_fragments(app: State<'_, App>, workspace_id: String) -> CmdResult<Vec<Fr
 }
 
 #[tauri::command]
-fn create_fragment(app: State<'_, App>, workspace_id: String, body: String, title: Option<String>) -> CmdResult<FragmentView> {
-    let f = app.store().create_fragment(&workspace_id, &body, title.as_deref()).map_err(err)?;
+fn create_fragment(app: State<'_, App>, workspace_id: String, body: String) -> CmdResult<FragmentView> {
+    let f = app.store().create_fragment(&workspace_id, &body).map_err(err)?;
     Ok(app.view(f))
 }
 
 #[tauri::command]
 fn update_body(app: State<'_, App>, id: String, body: String) -> CmdResult<FragmentView> {
     let f = app.store().update_body(&id, &body).map_err(err)?;
-    Ok(app.view(f))
-}
-
-#[tauri::command]
-fn set_title(app: State<'_, App>, id: String, title: Option<String>) -> CmdResult<FragmentView> {
-    let f = app.store().set_title(&id, title.as_deref()).map_err(err)?;
     Ok(app.view(f))
 }
 
@@ -395,7 +389,6 @@ pub fn run() {
             list_fragments,
             create_fragment,
             update_body,
-            set_title,
             set_pinned,
             set_status,
             duplicate,

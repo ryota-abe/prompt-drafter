@@ -19,7 +19,6 @@ export interface Workspace {
 export interface Fragment {
   id: string;
   workspaceId: string;
-  title: string | null;
   body: string;
   status: Status;
   pinned: boolean;
@@ -28,9 +27,8 @@ export interface Fragment {
   lastUsedAt: number | null;
   lastSentAt: number | null;
   lastSentTo: string | null;
-  /** 確定済みタイトル、なければ提案 */
+  /** 本文の1行目から作ったタイトル（コミットメッセージと同じ扱い） */
   displayTitle: string;
-  suggestedTitle: string;
 }
 
 export interface Candidate {
@@ -45,7 +43,6 @@ export interface Candidate {
   detailHighlights: [number, number][];
   fragmentId: string | null;
   pinned: boolean;
-  suggestedTitle: string | null;
 }
 
 export interface TargetWindow {
@@ -98,9 +95,8 @@ export interface Backend {
   importData(path: string): Promise<ImportSummary>;
 
   listFragments(workspaceId: string): Promise<Fragment[]>;
-  createFragment(workspaceId: string, body: string, title: string | null): Promise<Fragment>;
+  createFragment(workspaceId: string, body: string): Promise<Fragment>;
   updateBody(id: string, body: string): Promise<Fragment>;
-  setTitle(id: string, title: string | null): Promise<Fragment>;
   setPinned(id: string, pinned: boolean): Promise<Fragment>;
   setStatus(id: string, status: Status): Promise<Fragment>;
   duplicate(id: string): Promise<Fragment>;
@@ -151,9 +147,8 @@ async function tauriBackend(): Promise<Backend> {
     exportData: (path) => invoke("export_data", { path }),
     importData: (path) => invoke("import_data", { path }),
     listFragments: (workspaceId) => invoke("list_fragments", { workspaceId }),
-    createFragment: (workspaceId, body, title) => invoke("create_fragment", { workspaceId, body, title }),
+    createFragment: (workspaceId, body) => invoke("create_fragment", { workspaceId, body }),
     updateBody: (id, body) => invoke("update_body", { id, body }),
-    setTitle: (id, title) => invoke("set_title", { id, title }),
     setPinned: (id, pinned) => invoke("set_pinned", { id, pinned }),
     setStatus: (id, status) => invoke("set_status", { id, status }),
     duplicate: (id) => invoke("duplicate", { id }),

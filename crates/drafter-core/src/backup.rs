@@ -126,7 +126,6 @@ impl Store {
             let values = params![
                 f.id,
                 f.workspace_id,
-                f.title,
                 f.body,
                 f.status.as_str(),
                 f.pinned as i64,
@@ -139,15 +138,15 @@ impl Store {
             match local {
                 None => {
                     tx.execute(
-                        &format!("INSERT INTO fragments({FRAGMENT_COLS}) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)"),
+                        &format!("INSERT INTO fragments({FRAGMENT_COLS}) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)"),
                         values,
                     )?;
                     sum.fragments_added += 1;
                 }
                 Some(t) if f.updated_at > t => {
                     tx.execute(
-                        "UPDATE fragments SET workspace_id = ?2, title = ?3, body = ?4, status = ?5, pinned = ?6,
-                         created_at = ?7, updated_at = ?8, last_used_at = ?9, last_sent_at = ?10, last_sent_to = ?11
+                        "UPDATE fragments SET workspace_id = ?2, body = ?3, status = ?4, pinned = ?5,
+                         created_at = ?6, updated_at = ?7, last_used_at = ?8, last_sent_at = ?9, last_sent_to = ?10
                          WHERE id = ?1",
                         values,
                     )?;
@@ -202,9 +201,9 @@ mod tests {
         let mut ws = Workspace::new("決済");
         ws.add_repo(RepoSpec::from_source("/x/api"));
         s.save_workspace(&ws).unwrap();
-        let a = s.create_fragment(&ws.id, "本文A", Some("A")).unwrap();
+        let a = s.create_fragment(&ws.id, "A\n本文A").unwrap();
         s.set_pinned(&a.id, true).unwrap();
-        let b = s.create_fragment(&ws.id, "本文B", None).unwrap();
+        let b = s.create_fragment(&ws.id, "本文B").unwrap();
         s.record_send(&b.id, "Cursor", "本文B", true).unwrap();
         (s, ws)
     }
@@ -246,15 +245,15 @@ mod tests {
         let mut local_ws = ws.clone();
         local_ws.repos[0].source = "C:\\src\\api".into();
         dst.save_workspace(&local_ws).unwrap();
-        let a = data.fragments.iter().find(|f| f.title.as_deref() == Some("A")).unwrap();
-        let b = data.fragments.iter().find(|f| f.title.is_none()).unwrap();
+        let a = data.fragments.iter().find(|f| f.body.starts_with("A\n")).unwrap();
+        let b = data.fragments.iter().find(|f| f.body == "本文B").unwrap();
         let mut edited = a.clone();
         edited.body = "手元で編集".into();
         edited.updated_at = a.updated_at + 1000;
         let mut stale = data.clone();
         stale.fragments = vec![a.clone()];
         dst.import_all(&ExportData { fragments: vec![edited.clone()], ..data.clone() }).unwrap();
-        let mine = dst.create_fragment(&ws.id, "手元だけ", None).unwrap();
+        let mine = dst.create_fragment(&ws.id, "手元だけ").unwrap();
 
         // 元の（古い）データを読み込んでも、手元の新しい編集とワークスペースは残る
         let sum = dst.import_all(&stale).unwrap();

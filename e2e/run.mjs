@@ -85,17 +85,20 @@ await test("Shift+Enter で挿入と同時に断片として保存する", async
   assert.ok((await doc(page)).includes("feature/login"));
 });
 
+const selectedTitle = (page) => page.textContent("#nav .row.selected .row-title");
+
 await test("Ctrl+Enter で送信してアーカイブし、次の断片を開く", async (page) => {
-  const title = await page.inputValue("#title-input");
+  const title = await selectedTitle(page);
   assert.equal(title, "auth.ts のトークン更新を修正");
   await page.click(".cm-content");
   await page.keyboard.press("Control+Enter");
   await page.waitForSelector(".toast");
   const sent = await page.evaluate(() => window.__mockSent);
   assert.equal(sent.length, 1);
-  assert.ok(sent[0].text.startsWith("auth.ts の refreshToken を feature/login"));
+  // 1行目（タイトル）も本文の一部として送る
+  assert.ok(sent[0].text.startsWith("auth.ts のトークン更新を修正\n\nauth.ts の refreshToken を feature/login"));
   assert.equal(sent[0].keep, false);
-  assert.notEqual(await page.inputValue("#title-input"), title);
+  assert.notEqual(await selectedTitle(page), title);
   assert.ok((await page.textContent(".nav-filter")).includes("アーカイブ 4"));
 });
 
@@ -122,7 +125,7 @@ await test("Ctrl+P で断片を検索して開く", async (page) => {
   await page.keyboard.type("Webhook");
   await page.keyboard.press("Enter");
   await page.waitForSelector("#switcher", { state: "hidden" });
-  assert.equal(await page.inputValue("#title-input"), "決済Webhookの再送設計");
+  assert.equal(await selectedTitle(page), "決済Webhookの再送設計");
 });
 
 await test("Ctrl+P の「最近コピーしたもの」から断片を作る", async (page) => {
@@ -142,15 +145,25 @@ await test("Ctrl+Shift+S で選択範囲を新しい断片にする", async (pag
   await page.waitForFunction((n) => document.querySelectorAll("#nav .row").length === n + 1, before);
 });
 
-await test("タイトルは Enter で提案を確定できる", async (page) => {
+await test("本文の1行目がタイトルになる", async (page) => {
   await page.click(".nav-head .icon-button");
-  await page.keyboard.type("新しいプロンプトの1行目\n2行目");
-  await page.waitForTimeout(400);
-  assert.equal(await page.getAttribute("#title-input", "placeholder"), "新しいプロンプトの1行目");
-  await page.click("#title-input");
-  await page.keyboard.press("Enter");
-  await page.waitForTimeout(100);
-  assert.equal(await page.inputValue("#title-input"), "新しいプロンプトの1行目");
+  await page.keyboard.type("\n新しいプロンプトの1行目\n2行目");
+  await page.waitForFunction(() => document.querySelector("#nav .row.selected .row-title")?.textContent === "新しいプロンプトの1行目");
+  // 空行を飛ばした最初の行を太字で見せる
+  assert.equal(await page.textContent(".cm-title-line"), "新しいプロンプトの1行目");
+  assert.ok((await page.textContent("#nav .row.selected .row-preview")).endsWith("· 2行目"));
+});
+
+await test("ヘッダーの大部分を掴んでウィンドウを動かせる", async (page) => {
+  const ratio = await page.evaluate(() => {
+    const r = document.getElementById("header").getBoundingClientRect();
+    let hit = 0;
+    for (let x = 0; x < r.width; x++) {
+      if (document.elementFromPoint(x, r.top + r.height / 2)?.hasAttribute("data-tauri-drag-region")) hit++;
+    }
+    return hit / r.width;
+  });
+  assert.ok(ratio > 0.5, `ドラッグできる幅が ${Math.round(ratio * 100)}% しかない`);
 });
 
 await test("Ctrl+B で一覧を隠す", async (page) => {
@@ -171,11 +184,11 @@ await test("データを書き出し、別の PC で書いた断片を読み込�
   const data = JSON.parse(files[name]);
   assert.equal(data.format, "prompt-drafter-export");
   assert.equal(data.workspaces[0].name, "決済リニューアル");
-  assert.ok(data.fragments.some((f) => f.title === "決済Webhookの再送設計"));
+  assert.ok(data.fragments.some((f) => f.body.startsWith("決済Webhookの再送設計\n")));
 
   // 別の PC で断片を1つ足したファイルにする
   const t = Date.now();
-  data.fragments.push({ ...data.fragments[0], id: "from-other-pc", title: "別の PC で書いた断片", body: "向こうで書いた", pinned: false, status: "active", createdAt: t, updatedAt: t });
+  data.fragments.push({ ...data.fragments[0], id: "from-other-pc", body: "別の PC で書いた断片\n向こうで書いた", pinned: false, status: "active", createdAt: t, updatedAt: t });
   await page.evaluate(([n, text]) => (window.__mockFiles[n] = text), [name, JSON.stringify(data)]);
 
   const before = await page.locator("#nav .row").count();
