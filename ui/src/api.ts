@@ -77,6 +77,16 @@ export interface AppState {
   repoStatus: RepoStatus[];
 }
 
+/** データの読み込みの結果（件数） */
+export interface ImportSummary {
+  workspacesAdded: number;
+  workspacesSkipped: number;
+  fragmentsAdded: number;
+  fragmentsUpdated: number;
+  fragmentsSkipped: number;
+  sendsAdded: number;
+}
+
 export interface Backend {
   getState(): Promise<AppState>;
   setCurrentWorkspace(id: string): Promise<void>;
@@ -84,6 +94,15 @@ export interface Backend {
   deleteWorkspace(id: string): Promise<void>;
   importCodeWorkspace(path: string): Promise<Workspace>;
   pickCodeWorkspace(): Promise<string | null>;
+
+  /** 書き出し先を選ぶ。キャンセルなら null */
+  pickExportPath(defaultName: string): Promise<string | null>;
+  /** 読み込むファイルを選ぶ。キャンセルなら null */
+  pickImportPath(): Promise<string | null>;
+  /** すべてのデータを書き出し、書き出した断片の数を返す */
+  exportData(path: string): Promise<number>;
+  /** 書き出したファイルを読み込んで統合する */
+  importData(path: string): Promise<ImportSummary>;
 
   listFragments(workspaceId: string): Promise<Fragment[]>;
   createFragment(workspaceId: string, body: string): Promise<Fragment>;
@@ -129,6 +148,17 @@ async function tauriBackend(): Promise<Backend> {
       const r = await open({ filters: [{ name: "Code Workspace", extensions: ["code-workspace"] }] });
       return typeof r === "string" ? r : null;
     },
+    async pickExportPath(defaultName) {
+      const { save } = await import("@tauri-apps/plugin-dialog");
+      return (await save({ defaultPath: defaultName, filters: [{ name: "JSON", extensions: ["json"] }] })) ?? null;
+    },
+    async pickImportPath() {
+      const { open } = await import("@tauri-apps/plugin-dialog");
+      const r = await open({ filters: [{ name: "JSON", extensions: ["json"] }] });
+      return typeof r === "string" ? r : null;
+    },
+    exportData: (path) => invoke("export_data", { path }),
+    importData: (path) => invoke("import_data", { path }),
     listFragments: (workspaceId) => invoke("list_fragments", { workspaceId }),
     createFragment: (workspaceId, body) => invoke("create_fragment", { workspaceId, body }),
     updateBody: (id, body) => invoke("update_body", { id, body }),
