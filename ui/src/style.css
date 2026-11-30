@@ -32,6 +32,9 @@
   --g7: #4d7c0f;
   --sans: "Yu Gothic UI", "Meiryo UI", "Noto Sans JP", "Noto Sans CJK JP", system-ui, sans-serif;
   --mono: "Cascadia Mono", "JetBrains Mono", Consolas, "Noto Sans Mono CJK JP", monospace;
+  /* エディタ本文のフォント。表示設定で選ぶと、選んだフォントのあとに --sans を付けた値で上書きする */
+  --editor-font: var(--sans);
+  --editor-font-size: 14px;
   color-scheme: light;
 }
 
@@ -473,7 +476,7 @@ body.expanded #nav {
 }
 #editor .cm-editor {
   height: 100%;
-  font-size: 14px;
+  font-size: var(--editor-font-size);
   background: var(--bg);
   color: var(--text);
 }
@@ -481,7 +484,7 @@ body.expanded #nav {
   outline: none;
 }
 #editor .cm-scroller {
-  font-family: var(--sans);
+  font-family: var(--editor-font);
   line-height: 2;
 }
 #editor .cm-content {
@@ -503,7 +506,8 @@ body.expanded #editor .cm-content {
 
 .chip {
   font-family: var(--mono);
-  font-size: 12px;
+  /* 本文の文字サイズに合わせる（既定の 14px で 12px） */
+  font-size: 0.86em;
   background: var(--chip-bg);
   color: var(--chip-fg);
   border-radius: 4px;
@@ -932,6 +936,36 @@ dialog textarea {
 }
 #ws-name {
   font-family: var(--sans);
+}
+dialog select {
+  font-family: var(--sans);
+  font-size: 13px;
+  padding: 5px 8px;
+  min-height: 32px;
+  border: 1px solid var(--line-strong);
+  border-radius: 6px;
+  background: var(--bg);
+  color: var(--text);
+}
+.field-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 10px;
+}
+.field-row .grow {
+  flex: 1;
+  min-width: 200px;
+}
+.font-preview {
+  white-space: pre-wrap;
+  font-family: var(--editor-font);
+  font-size: var(--editor-font-size);
+  line-height: 2;
+  padding: 6px 10px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--panel);
 }
 .ws-status {
   margin: 0;

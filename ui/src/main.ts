@@ -2,6 +2,7 @@ import "./style.css";
 import { type AppState, type Backend, type Fragment, type RepoStatus, type Workspace, createBackend, inTauri } from "./api";
 import { type DraftEditor, type VimMode, createEditor } from "./editor";
 import { archiveSvg, fullTime, h, pinSvg, timeEl, unarchiveSvg } from "./dom";
+import { DEFAULT_EDITOR_FONT_SIZE, type DisplaySettings, EDITOR_FONTS, EDITOR_FONT_SIZES, applyDisplay, normalizeDisplay, normalizeEditorFontSize } from "./fonts";
 import { parseTokens, renderLabels } from "./tokens";
 
 // ---- 状態 -------------------------------------------------------------------
@@ -37,6 +38,7 @@ const $ = <T extends HTMLElement>(sel: string) => document.querySelector(sel) as
 const current = () => ui.fragments.find((f) => f.id === ui.currentId) ?? null;
 const currentWs = () => ui.app.workspaces.find((w) => w.id === ui.app.currentWorkspaceId) ?? null;
 const syncing = () => ui.app.repoStatus.some((r) => r.state === "pending" || r.state === "syncing");
+const dialogOpen = () => document.querySelector("dialog[open]") !== null;
 
 function upsert(f: Fragment) {
   const i = ui.fragments.findIndex((x) => x.id === f.id);
@@ -275,6 +277,8 @@ function renderWsMenu() {
     h("hr"),
     h("button", { class: "menu-item", role: "menuitem", id: "export-data", onclick: exportData }, "データを書き出す…"),
     h("button", { class: "menu-item", role: "menuitem", id: "import-data", onclick: importData }, "データを読み込む…"),
+    h("hr"),
+    h("button", { class: "menu-item", role: "menuitem", onclick: openDisplay }, "表示設定…"),
   );
 }
 
@@ -721,6 +725,77 @@ async function importWorkspace() {
   fillSettings(merged, $("#ws-delete").hidden === true);
 }
 
+// ---- 表示設定 ---------------------------------------------------------------
+
+// 画面の設定（getUiSetting / setUiSetting）のキー。空は既定
+const FONT_SETTING = "editor_font";
+const FONT_SIZE_SETTING = "editor_font_size";
+
+/** 保存済みの表示設定 */
+let display: DisplaySettings = { editorFont: null, editorFontSize: null };
+let displaySaved = false;
+
+function setDisplay(d: DisplaySettings) {
+  applyDisplay(d);
+  // 行の高さが変わるので測り直す
+  editor.view.requestMeasure();
+}
+
+/** ダイアログで選んでいる値 */
+function displayFromForm(): DisplaySettings {
+  return normalizeDisplay({
+    editorFont: $<HTMLSelectElement>("#editor-font").value,
+    editorFontSize: Number($<HTMLSelectElement>("#editor-font-size").value),
+  });
+}
+
+function openDisplay() {
+  ui.wsMenuOpen = false;
+  renderWsMenu();
+  const font = $<HTMLSelectElement>("#editor-font");
+  font.replaceChildren(
+    h("option", { value: "" }, "既定（Yu Gothic UI ほか）"),
+    ...EDITOR_FONTS.map((f) => h("option", { value: f.family }, f.label)),
+  );
+  font.value = display.editorFont ?? "";
+  const size = $<HTMLSelectElement>("#editor-font-size");
+  size.replaceChildren(
+    ...EDITOR_FONT_SIZES.map((n) => h("option", { value: String(n) }, n === DEFAULT_EDITOR_FONT_SIZE ? `${n}（既定）` : String(n))),
+  );
+  size.value = String(display.editorFontSize ?? DEFAULT_EDITOR_FONT_SIZE);
+  setDisplay(display);
+  displaySaved = false;
+  $<HTMLDialogElement>("#display").showModal();
+  font.focus();
+}
+
+async function saveDisplay(e: Event) {
+  e.preventDefault();
+  const d = displayFromForm();
+  const saved = await guard(
+    Promise.all([
+      backend.setUiSetting(FONT_SETTING, d.editorFont ?? ""),
+      backend.setUiSetting(FONT_SIZE_SETTING, d.editorFontSize ? String(d.editorFontSize) : ""),
+    ]).then(() => true),
+  );
+  if (!saved) return;
+  display = d;
+  displaySaved = true;
+  $<HTMLDialogElement>("#display").close();
+}
+
+async function loadDisplay(): Promise<DisplaySettings> {
+  const get = (key: string) => backend.getUiSetting(key).catch(() => null);
+  const [font, size] = await Promise.all([get(FONT_SETTING), get(FONT_SIZE_SETTING)]);
+  return normalizeDisplay({ editorFont: font, editorFontSize: normalizeEditorFontSize(size) });
+}
+
+/** 保存せずに閉じたら（キャンセル、Esc）元の表示に戻す */
+function onDisplayClosed() {
+  if (!displaySaved) setDisplay(display);
+  editor.focus();
+}
+
 // ---- データの書き出しと読み込み ---------------------------------------------------
 
 function closeWsMenu() {
@@ -765,7 +840,7 @@ async function importData() {
 
 function onKey(e: KeyboardEvent) {
   if (switcher.open) return switcherKey(e);
-  if ($<HTMLDialogElement>("#settings").open) return;
+  if (dialogOpen()) return;
   const ctrl = e.ctrlKey || e.metaKey;
   const key = e.key.toLowerCase();
   // アプリの操作はエディタ（Vim の Ctrl+B や Ctrl+N など）より優先する
@@ -869,6 +944,24 @@ function shell() {
         </div>
       </form>
     </dialog>
+    <dialog id="display">
+      <form id="display-form" method="dialog">
+        <h2>表示設定</h2>
+        <div class="field-row">
+          <label class="grow">エディタのフォント<span class="hint">PC に入っていないフォントは既定のフォントで表示します</span>
+            <select id="editor-font"></select></label>
+          <label>文字サイズ<span class="hint">px</span>
+            <select id="editor-font-size"></select></label>
+        </div>
+        <div id="font-preview" class="font-preview" aria-hidden="true">プロンプトの1行目がタイトルになります
+@ で参照を挿入 · auth.ts 0O 1lI</div>
+        <div class="dialog-actions">
+          <span class="spacer"></span>
+          <button id="display-cancel" type="button">キャンセル</button>
+          <button type="submit" class="primary">保存</button>
+        </div>
+      </form>
+    </dialog>
     <div id="toasts" aria-live="polite"></div>
   </div>`;
   $("#pin-button").append(pinSvg(16));
@@ -925,6 +1018,11 @@ function wire() {
   $("#ws-cancel").onclick = () => $<HTMLDialogElement>("#settings").close();
   $("#ws-delete").onclick = deleteWorkspace;
   $("#ws-import").onclick = importWorkspace;
+  $("#display-form").addEventListener("submit", saveDisplay);
+  $("#display-cancel").onclick = () => $<HTMLDialogElement>("#display").close();
+  $("#display").addEventListener("close", onDisplayClosed);
+  // 選んだ時点でエディタにも反映して見比べられるようにする
+  for (const id of ["#editor-font", "#editor-font-size"]) $(id).addEventListener("change", () => setDisplay(displayFromForm()));
   document.addEventListener("keydown", onKey, true);
 }
 
@@ -932,7 +1030,7 @@ async function onSummoned(s: AppState) {
   const wsChanged = s.currentWorkspaceId !== ui.app.currentWorkspaceId;
   ui.app = s;
   if (switcher.open) closeSwitcher(false);
-  if ($<HTMLDialogElement>("#settings").open) return render();
+  if (dialogOpen()) return render();
   if (wsChanged) await loadWorkspace();
   else {
     render();
@@ -950,6 +1048,8 @@ function onIndexUpdated(st: RepoStatus[]) {
 async function main() {
   shell();
   backend = await createBackend();
+  display = await loadDisplay();
+  applyDisplay(display);
   document.body.classList.toggle("in-browser", !inTauri);
   editor = createEditor($("#editor"), {
     backend,

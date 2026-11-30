@@ -1,0 +1,35 @@
+import { describe, expect, it } from "vitest";
+import { EDITOR_FONTS, editorFontSizeCss, editorFontStack, normalizeDisplay, normalizeEditorFont, normalizeEditorFontSize } from "./fonts";
+
+describe("fonts", () => {
+  it("選んだフォントのあとに既定の並びを付ける", () => {
+    expect(editorFontStack("Meiryo")).toBe('"Meiryo", var(--sans)');
+  });
+
+  it("未設定や一覧にない値は既定にする", () => {
+    expect(editorFontStack(null)).toBe("var(--sans)");
+    expect(editorFontStack("")).toBe("var(--sans)");
+    expect(editorFontStack('Evil", x')).toBe("var(--sans)");
+    expect(normalizeEditorFont("Comic Sans MS")).toBeNull();
+  });
+
+  it("一覧の名前に引用符を含めない（CSS の値を壊さないように）", () => {
+    for (const f of EDITOR_FONTS) expect(f.family).not.toMatch(/["'\\;]/);
+  });
+
+  it("文字サイズは一覧の値だけを受け付け、既定と同じなら null にする", () => {
+    expect(normalizeEditorFontSize(16)).toBe(16);
+    expect(normalizeEditorFontSize("18")).toBe(18);
+    expect(normalizeEditorFontSize(14)).toBeNull();
+    expect(normalizeEditorFontSize(17)).toBeNull();
+    expect(normalizeEditorFontSize("")).toBeNull();
+    expect(editorFontSizeCss(null)).toBe("14px");
+    expect(editorFontSizeCss(20)).toBe("20px");
+    expect(editorFontSizeCss(999)).toBe("14px");
+  });
+
+  it("バックエンドから来た値をまとめて正規化する", () => {
+    expect(normalizeDisplay({ editorFont: "Meiryo", editorFontSize: 99 })).toEqual({ editorFont: "Meiryo", editorFontSize: null });
+    expect(normalizeDisplay(null)).toEqual({ editorFont: null, editorFontSize: null });
+  });
+});
