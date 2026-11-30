@@ -201,6 +201,119 @@ await test("Ctrl+B で一覧を隠す", async (page) => {
   assert.equal(await page.isVisible("#nav"), true);
 });
 
+// ---- Vim ----
+
+const vimMode = (page) => page.textContent("#vim-toggle");
+const hidden = (page) => page.evaluate(() => window.__mockHidden);
+
+async function vimOn(page) {
+  await page.click("#vim-toggle");
+  await page.waitForFunction(() => document.querySelector("#vim-toggle")?.textContent === "NORMAL");
+  await page.click(".cm-content");
+}
+
+await test("Vim：右下のボタンで切り替え、設定は再読み込み後も残る", async (page) => {
+  await page.evaluate(() => localStorage.clear());
+  await page.reload();
+  await page.waitForSelector(".cm-content");
+  assert.equal(await vimMode(page), "Vim");
+  await vimOn(page);
+  await page.reload();
+  await page.waitForFunction(() => document.querySelector("#vim-toggle")?.textContent === "NORMAL");
+  await page.click("#vim-toggle");
+  assert.equal(await vimMode(page), "Vim");
+  await page.reload();
+  await page.waitForSelector(".cm-content");
+  await page.waitForTimeout(100);
+  assert.equal(await vimMode(page), "Vim");
+});
+
+await test("Vim：挿入モードの Esc はノーマルへ戻り、ノーマルの Esc で小窓を隠す", async (page) => {
+  await vimOn(page);
+  await page.keyboard.press("G");
+  await page.keyboard.press("o");
+  assert.equal(await vimMode(page), "INSERT");
+  await page.keyboard.type("追記した行");
+  await page.keyboard.press("Escape");
+  assert.equal(await vimMode(page), "NORMAL");
+  assert.equal(await hidden(page), 0);
+  assert.ok((await doc(page)).endsWith("追記した行"));
+  await page.keyboard.press("Escape");
+  await page.waitForFunction(() => window.__mockHidden === 1);
+});
+
+await test("Vim：ビジュアルモードと入力途中のコマンドでも Esc で隠さない", async (page) => {
+  await vimOn(page);
+  await page.keyboard.press("v");
+  assert.equal(await vimMode(page), "VISUAL");
+  await page.keyboard.press("Escape");
+  assert.equal(await vimMode(page), "NORMAL");
+  await page.keyboard.press("d");
+  await page.keyboard.press("Escape");
+  await page.keyboard.press(":");
+  await page.waitForSelector(".cm-vim-panel input");
+  await page.keyboard.press("Escape");
+  await page.waitForTimeout(50);
+  assert.equal(await hidden(page), 0);
+});
+
+await test("Vim：dd で行を消し、u で戻す", async (page) => {
+  await vimOn(page);
+  const before = await doc(page);
+  await page.keyboard.press("g");
+  await page.keyboard.press("g");
+  await page.keyboard.press("d");
+  await page.keyboard.press("d");
+  assert.notEqual(await doc(page), before);
+  await page.keyboard.press("u");
+  assert.equal(await doc(page), before);
+});
+
+await test("Vim：@ 補完は挿入モードで出て、Esc 1回で候補を閉じてノーマルへ戻る", async (page) => {
+  await vimOn(page);
+  await page.keyboard.press("G");
+  await page.keyboard.press("A");
+  await page.keyboard.type(" @c 冪等");
+  await page.waitForSelector(".at-item");
+  await page.keyboard.press("Escape");
+  await page.waitForSelector(".at-popup", { state: "hidden" });
+  assert.equal(await vimMode(page), "NORMAL");
+  assert.equal(await hidden(page), 0);
+  // ノーマルモードでカーソルを動かしても候補は出ない
+  await page.keyboard.press("h");
+  await page.waitForTimeout(100);
+  assert.equal(await page.isVisible(".at-popup"), false);
+  // 挿入モードで補完を確定する
+  await page.keyboard.press("A");
+  await page.keyboard.press("Backspace");
+  await page.keyboard.type("等");
+  await page.waitForSelector(".at-item");
+  await page.keyboard.press("Enter");
+  await page.waitForSelector(".at-popup", { state: "hidden" });
+  assert.equal(await page.locator(".cm-content .chip", { hasText: "9f8e7d6" }).count(), 1);
+  assert.equal(await vimMode(page), "INSERT");
+});
+
+await test("Vim：アプリのショートカット（Ctrl+B、Ctrl+Enter）が優先される", async (page) => {
+  await vimOn(page);
+  await page.keyboard.press("Control+b");
+  assert.equal(await page.isVisible("#nav"), false);
+  await page.keyboard.press("Control+b");
+  assert.equal(await page.isVisible("#nav"), true);
+  await page.keyboard.press("Control+Enter");
+  await page.waitForFunction(() => window.__mockSent.length === 1);
+});
+
+await test("Vim：:w で保存、:q で小窓を隠す", async (page) => {
+  await vimOn(page);
+  await page.keyboard.type(":w");
+  await page.keyboard.press("Enter");
+  await page.locator(".toast", { hasText: "保存しました" }).waitFor();
+  await page.keyboard.type(":q");
+  await page.keyboard.press("Enter");
+  await page.waitForFunction(() => window.__mockHidden === 1);
+});
+
 await browser.close();
 await server.close();
 console.log(failed ? `\n${failed} 件失敗` : "\nすべて成功");

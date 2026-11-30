@@ -93,6 +93,9 @@ export interface Backend {
   refreshRepos(): Promise<void>;
   hideWindow(): Promise<void>;
   setExpanded(expanded: boolean): Promise<void>;
+  /** 画面の設定（Vim モードなど）。設定 DB に保存する */
+  getUiSetting(key: string): Promise<string | null>;
+  setUiSetting(key: string, value: string): Promise<void>;
 
   /** バックエンドからの通知 */
   onSummoned(cb: (s: AppState) => void): void;
@@ -134,6 +137,8 @@ async function tauriBackend(): Promise<Backend> {
       const w = getCurrentWindow();
       await w.setSize(expanded ? new LogicalSize(1100, 720) : new LogicalSize(640, 420));
     },
+    getUiSetting: (key) => invoke("get_ui_setting", { key }),
+    setUiSetting: (key, value) => invoke("set_ui_setting", { key, value }),
     onSummoned(cb) {
       listen<AppState>("summoned", (e) => cb(e.payload));
     },

@@ -191,6 +191,23 @@ fn hide_window(handle: AppHandle) -> CmdResult<()> {
     Ok(())
 }
 
+// ---- 画面の設定 ---------------------------------------------------------------
+
+/// 画面の設定は `kv` に `ui.` を付けて置く（ホットキーなどアプリ本体の設定と混ざらないように）
+fn ui_setting_key(key: &str) -> String {
+    format!("ui.{key}")
+}
+
+#[tauri::command]
+fn get_ui_setting(app: State<'_, App>, key: String) -> CmdResult<Option<String>> {
+    app.store().get_kv(&ui_setting_key(&key)).map_err(err)
+}
+
+#[tauri::command]
+fn set_ui_setting(app: State<'_, App>, key: String, value: String) -> CmdResult<()> {
+    app.store().set_kv(&ui_setting_key(&key), &value).map_err(err)
+}
+
 #[tauri::command]
 fn repo_status(app: State<'_, App>) -> Vec<RepoStatus> {
     app.status_list()
@@ -378,6 +395,8 @@ pub fn run() {
             refresh_repos,
             hide_window,
             repo_status,
+            get_ui_setting,
+            set_ui_setting,
         ])
         .run(tauri::generate_context!())
         .expect("アプリを起動できませんでした");
