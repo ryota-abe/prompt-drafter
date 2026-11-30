@@ -19,7 +19,17 @@
   --warn-line: #f0d9a0;
   --warn-fg: #6b4e12;
   --danger: #b3261e;
+  --sel: #cfdaf6;
   --shadow: 0 8px 24px rgba(0, 0, 0, 0.14);
+  /* コミットのツリーの線の色 */
+  --g0: #2f5bd3;
+  --g1: #c2410c;
+  --g2: #15803d;
+  --g3: #a21caf;
+  --g4: #0e7490;
+  --g5: #b45309;
+  --g6: #be123c;
+  --g7: #4d7c0f;
   --sans: "Yu Gothic UI", "Meiryo UI", "Noto Sans JP", "Noto Sans CJK JP", system-ui, sans-serif;
   --mono: "Cascadia Mono", "JetBrains Mono", Consolas, "Noto Sans Mono CJK JP", monospace;
   /* エディタ本文のフォント。表示設定で選ぶと、選んだフォントのあとに --sans を付けた値で上書きする */
@@ -48,7 +58,16 @@
     --warn-line: #6b5520;
     --warn-fg: #f0d9a0;
     --danger: #ff8a80;
+    --sel: #34467a;
     --shadow: 0 8px 24px rgba(0, 0, 0, 0.5);
+    --g0: #7b9bf0;
+    --g1: #fb923c;
+    --g2: #4ade80;
+    --g3: #e879f9;
+    --g4: #22d3ee;
+    --g5: #fbbf24;
+    --g6: #fb7185;
+    --g7: #a3e635;
     color-scheme: dark;
   }
 }
@@ -129,10 +148,6 @@ mark {
   align-items: center;
   justify-content: center;
   flex: none;
-}
-.icon-button.text {
-  font-size: 11px;
-  padding: 0 8px;
 }
 .icon-button:hover,
 .ws-button:hover {
@@ -314,21 +329,51 @@ body.expanded #nav {
   font-size: 11px;
 }
 .row {
+  --row-bg: transparent;
+  position: relative;
   display: flex;
   align-items: center;
-  gap: 8px;
   padding: 0 0 0 10px;
-}
-.row input[type="checkbox"] {
-  accent-color: var(--accent);
-  width: 14px;
-  height: 14px;
-  margin: 0;
-  flex: none;
+  background: var(--row-bg);
 }
 .row.selected {
-  background: var(--bg);
+  --row-bg: var(--bg);
   box-shadow: inset 2px 0 0 var(--accent);
+}
+/* 操作アイコンはホバー時だけ、本文の上に重ねて出す（ふだんは本文が幅いっぱいを使う） */
+.row-actions {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  right: 0;
+  display: none;
+  align-items: center;
+  gap: 2px;
+  padding: 0 6px 0 18px;
+  background: linear-gradient(to right, transparent, var(--row-bg) 14px);
+}
+.row:hover .row-actions,
+.row:focus-within .row-actions {
+  display: flex;
+}
+.row-action {
+  border: none;
+  background: transparent;
+  width: 24px;
+  height: 24px;
+  border-radius: 5px;
+  color: var(--muted);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+}
+.row-action:hover {
+  color: var(--text);
+  background: var(--line-strong);
+}
+.row-action[aria-pressed="true"] {
+  color: var(--accent);
 }
 .row-main {
   flex: 1;
@@ -347,7 +392,7 @@ body.expanded #nav {
   align-items: stretch;
 }
 .row:not(.selected):hover {
-  background: var(--panel-2);
+  --row-bg: var(--panel-2);
 }
 .row-title,
 .row-preview {
@@ -390,6 +435,7 @@ body.expanded #nav {
 }
 
 #pane {
+  position: relative;
   flex: 1;
   min-width: 0;
   display: flex;
@@ -442,7 +488,7 @@ body.expanded #nav {
   line-height: 2;
 }
 #editor .cm-content {
-  padding: 10px 6px;
+  padding: 10px 6px 64px;
   caret-color: var(--accent);
 }
 #editor .cm-cursor {
@@ -455,7 +501,7 @@ body.expanded #nav {
   color: var(--muted);
 }
 body.expanded #editor .cm-content {
-  padding: 16px 18px;
+  padding: 16px 18px 64px;
 }
 
 .chip {
@@ -474,32 +520,80 @@ body.expanded #editor .cm-content {
   color: var(--text-2);
 }
 
-/* ---- フッター ---- */
-#footer {
+/* ---- 送信ボタンと Vim の切り替え（エディタ右下にフロート） ---- */
+.pane-float {
   display: flex;
   align-items: center;
-  gap: 10px;
-  height: 44px;
+  gap: 8px;
+  position: absolute;
+  right: 14px;
+  bottom: 14px;
+  z-index: 20;
+}
+/* ---- Vim ---- */
+.vim-toggle {
   flex: none;
-  padding: 0 8px 0 14px;
-  border-top: 1px solid var(--line);
-  background: var(--panel);
-}
-.dest {
-  font-size: 11px;
+  min-width: 64px;
+  min-height: 24px;
+  padding: 2px 8px;
+  border: 1px solid var(--line-strong);
+  border-radius: 4px;
+  background: var(--bg);
   color: var(--muted);
-  flex: 1;
-  min-width: 0;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  font-family: var(--mono);
+  font-size: 11px;
+  letter-spacing: 0.02em;
 }
-.dest strong {
+.vim-toggle:hover {
+  background: var(--panel-2);
+}
+.vim-toggle.on {
+  border-color: transparent;
+  background: var(--panel-2);
+  color: var(--text);
+  font-weight: 700;
+}
+.vim-toggle.mode-insert {
+  background: var(--chip-bg);
+  color: var(--chip-fg);
+}
+.vim-toggle.mode-visual,
+.vim-toggle.mode-replace {
+  background: var(--warn-bg);
+  color: var(--warn-fg);
+}
+/* Vim では選択範囲を CodeMirror が描く（drawSelection） */
+.cm-editor .cm-selectionLayer .cm-selectionBackground {
+  background: var(--sel) !important;
+}
+/* カーソルがチップの上にあるとき */
+.cm-editor.vim-on-chip .cm-fat-cursor {
+  visibility: hidden;
+}
+.chip.vim-cursor {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+.cm-vim-panel {
+  padding: 2px 8px;
+  font-family: var(--mono);
+  font-size: 12px;
+  background: var(--panel);
   color: var(--text);
 }
+.cm-vim-panel input {
+  border: none;
+  outline: none;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+}
+
 .send-wrap {
   display: flex;
   position: relative;
+  border-radius: 6px;
+  box-shadow: var(--shadow);
 }
 .send-main,
 .send-more {
@@ -513,10 +607,6 @@ body.expanded #editor .cm-content {
   padding: 6px 12px;
   font-size: 12px;
   font-weight: 700;
-}
-.send-main .kbd-hint {
-  font-weight: 400;
-  opacity: 0.85;
 }
 .send-more {
   border-left: 1px solid var(--accent-2);
@@ -620,6 +710,61 @@ body.expanded #editor .cm-content {
   color: var(--muted);
   white-space: nowrap;
   font-size: 11px;
+}
+/* @c のツリー表示：行の上下いっぱいに線を引くため、行の高さを固定して余白をなくす */
+.at-item.graph-row {
+  padding-top: 0;
+  padding-bottom: 0;
+  height: 26px;
+  gap: 6px;
+}
+.graph {
+  flex: none;
+  display: block;
+  overflow: hidden;
+}
+.g-line {
+  fill: none;
+  stroke-width: 1.6;
+}
+.g-dot {
+  stroke-width: 1.6;
+}
+.g-merge {
+  fill: var(--bg);
+}
+.at-item.selected .g-merge {
+  fill: var(--chip-bg);
+}
+.g-c0 { --g: var(--g0); }
+.g-c1 { --g: var(--g1); }
+.g-c2 { --g: var(--g2); }
+.g-c3 { --g: var(--g3); }
+.g-c4 { --g: var(--g4); }
+.g-c5 { --g: var(--g5); }
+.g-c6 { --g: var(--g6); }
+.g-c7 { --g: var(--g7); }
+.g-line,
+.g-dot {
+  stroke: var(--g);
+}
+.g-dot:not(.g-merge) {
+  fill: var(--g);
+}
+.ref-badge {
+  flex: none;
+  max-width: 30%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 10px;
+  padding: 0 5px;
+  border-radius: 4px;
+  border: 1px solid var(--line-strong);
+  color: var(--text-2);
+}
+.ref-badge.tag {
+  border-style: dashed;
 }
 .pin-icon {
   color: var(--chip-fg);
@@ -889,9 +1034,6 @@ dialog select {
 }
 
 @media (max-width: 520px) {
-  .hide-narrow {
-    display: none;
-  }
   #nav {
     flex-basis: 160px;
   }

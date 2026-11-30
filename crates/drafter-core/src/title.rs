@@ -21,8 +21,8 @@ pub fn title_from_body(body: &str, indexes: &[&RepoIndex]) -> String {
                     .find_map(|i| i.commit_by_sha(&tok.value))
                     .map(|c| c.subject.clone())
                     .unwrap_or_else(|| tok.label.clone()),
-                RefKind::File => tok.value.clone(),
-                RefKind::Branch | RefKind::Skill => tok.value.clone(),
+                RefKind::File | RefKind::Branch => tok.value.clone(),
+                RefKind::Skill => tok.label.clone(),
             };
         }
     }
@@ -53,7 +53,7 @@ mod tests {
     fn titles() {
         let idx = RepoIndex {
             repo: "api".into(),
-            commits: vec![Commit { sha: "a1b2c3d4".into(), short: "a1b2c3d".into(), time: 0, subject: "リトライ処理".into() }],
+            commits: vec![Commit { sha: "a1b2c3d4".into(), short: "a1b2c3d".into(), time: 0, subject: "リトライ処理".into(), ..Default::default() }],
             ..Default::default()
         };
         let sha = RefToken::new(RefKind::Commit, "api", "a1b2c3d4", "a1b2c3d").encode();

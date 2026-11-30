@@ -8,39 +8,13 @@ use drafter_core::title::title_from_body;
 use drafter_core::workspace::{RepoSpec, Workspace};
 use drafter_core::RepoIndex;
 use drafter_os::{Platform, TargetWindow};
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard, RwLock};
 use tauri::{AppHandle, Emitter, Manager};
 
 const KEY_CURRENT_WS: &str = "current_workspace";
-/// エディタ本文のフォント（CSS の font-family の名前。空なら既定）
-const KEY_EDITOR_FONT: &str = "editor_font";
-/// エディタ本文の文字サイズ（px。空なら既定）
-const KEY_EDITOR_FONT_SIZE: &str = "editor_font_size";
-
-/// 表示設定。None は既定。値が一覧にあるかどうかは UI 側（ui/src/fonts.ts）で確かめる
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct DisplaySettings {
-    pub editor_font: Option<String>,
-    pub editor_font_size: Option<u32>,
-}
-
-pub fn load_display_settings(store: &Store) -> Result<DisplaySettings> {
-    let get = |k| -> Result<Option<String>> { Ok(store.get_kv(k)?.filter(|s| !s.is_empty())) };
-    Ok(DisplaySettings {
-        editor_font: get(KEY_EDITOR_FONT)?,
-        editor_font_size: get(KEY_EDITOR_FONT_SIZE)?.and_then(|s| s.parse().ok()),
-    })
-}
-
-pub fn save_display_settings(store: &Store, s: &DisplaySettings) -> Result<()> {
-    store.set_kv(KEY_EDITOR_FONT, s.editor_font.as_deref().unwrap_or(""))?;
-    let size = s.editor_font_size.map(|n| n.to_string()).unwrap_or_default();
-    store.set_kv(KEY_EDITOR_FONT_SIZE, &size)
-}
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -396,20 +370,5 @@ mod tests {
         let sv = app.state_view().unwrap();
         assert_eq!(sv.current_workspace_id.as_deref(), Some(ws.id.as_str()));
         assert_eq!(sv.target.unwrap().display_name, "Cursor");
-    }
-
-    #[test]
-    fn display_settings_roundtrip() {
-        let store = Store::open_in_memory().unwrap();
-        assert_eq!(load_display_settings(&store).unwrap(), DisplaySettings::default());
-        let s = DisplaySettings { editor_font: Some("Meiryo".into()), editor_font_size: Some(16) };
-        save_display_settings(&store, &s).unwrap();
-        assert_eq!(load_display_settings(&store).unwrap(), s);
-        // 既定に戻すと空で保存し、None として読む
-        save_display_settings(&store, &DisplaySettings::default()).unwrap();
-        assert_eq!(load_display_settings(&store).unwrap(), DisplaySettings::default());
-        // 壊れた値は既定として扱う
-        store.set_kv(KEY_EDITOR_FONT_SIZE, "big").unwrap();
-        assert_eq!(load_display_settings(&store).unwrap().editor_font_size, None);
     }
 }
