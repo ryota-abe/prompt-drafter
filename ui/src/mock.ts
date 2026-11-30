@@ -50,13 +50,12 @@ const tok = (k: "b" | "c" | "f" | "s", repo: string, value: string, label: strin
   encodeToken({ kind: k, repo, value, label });
 
 let seq = 0;
-function frag(body: string, title: string | null, opts: Partial<Fragment> = {}): Fragment {
+function frag(body: string, opts: Partial<Fragment> = {}): Fragment {
   const t = opts.updatedAt ?? now - seq * 60_000;
   seq++;
   const f: Fragment = {
     id: `f-${seq}`,
     workspaceId: ws.id,
-    title,
     body,
     status: "active",
     pinned: false,
@@ -66,7 +65,6 @@ function frag(body: string, title: string | null, opts: Partial<Fragment> = {}):
     lastSentAt: null,
     lastSentTo: null,
     displayTitle: "",
-    suggestedTitle: "",
     ...opts,
   };
   return withTitles(f);
@@ -86,27 +84,25 @@ function suggest(body: string): string {
 }
 
 function withTitles(f: Fragment): Fragment {
-  const suggestedTitle = suggest(f.body);
-  return { ...f, suggestedTitle, displayTitle: f.title?.trim() ? f.title : suggestedTitle };
+  return { ...f, displayTitle: suggest(f.body) };
 }
 
 let fragments: Fragment[] = [
   frag(
-    `${tok("f", "web", "src/lib/auth.ts", "auth.ts")} の refreshToken を ${tok("b", "web", "feature/login", "feature/login")} の変更に合わせて修正してください。\nただし `,
-    "auth.ts のトークン更新を修正",
+    `${tok("f", "web", "src/lib/auth.ts", "auth.ts")} のトークン更新を修正\n\n${tok("f", "web", "src/lib/auth.ts", "auth.ts")} の refreshToken を ${tok("b", "web", "feature/login", "feature/login")} の変更に合わせて修正してください。\nただし `,
   ),
-  frag("現状の Playwright 構成を踏まえて、決済画面のE2Eテスト方針を提案してください。", "決済画面のE2Eテスト方針", {
+  frag("決済画面のE2Eテスト方針\n現状の Playwright 構成を踏まえて、決済画面のE2Eテスト方針を提案してください。", {
     updatedAt: now - 38 * 60_000,
   }),
-  frag("決済Webhookの再送設計について、失敗時のバックオフと冪等性の扱いを整理して。", "決済Webhookの再送設計"),
-  frag(`${tok("f", "infra", "terraform/main.tf", "main.tf")} の差分を説明して`, "infra の Terraform 差分を説明", {
+  frag("決済Webhookの再送設計\n失敗時のバックオフと冪等性の扱いを整理して。"),
+  frag(`${tok("f", "infra", "terraform/main.tf", "main.tf")} の差分を説明して`, {
     updatedAt: now - DAY,
   }),
-  frag(tok("f", "api", "src/errors.ts", "AuthError"), "エラー型"),
-  frag(tok("c", "api", "a1b2c3d4e5f60718", "a1b2c3d"), "リトライ処理を入れたコミット", { pinned: true }),
-  frag("いつもの締め：テストを追加し既存テストが通ることを確認してください。", "いつもの締め：テスト追加", { pinned: true }),
+  frag(tok("f", "api", "src/errors.ts", "AuthError")),
+  frag(tok("c", "api", "a1b2c3d4e5f60718", "a1b2c3d"), { pinned: true }),
+  frag("いつもの締め：テストを追加し既存テストが通ることを確認してください。", { pinned: true }),
   ...Array.from({ length: 3 }, (_, i) =>
-    frag(`送信済みのプロンプト ${i + 1}`, null, { status: "archived" as Status, lastSentTo: "Cursor", lastSentAt: now - DAY * (i + 2) }),
+    frag(`送信済みのプロンプト ${i + 1}`, { status: "archived" as Status, lastSentTo: "Cursor", lastSentAt: now - DAY * (i + 2) }),
   ),
 ];
 
@@ -148,7 +144,6 @@ function cand(c: Partial<Candidate> & Pick<Candidate, "kind" | "section" | "labe
     detailHighlights: [],
     fragmentId: null,
     pinned: false,
-    suggestedTitle: null,
     ...c,
   };
 }
@@ -163,14 +158,14 @@ function search(kind: Kind, q: string, limit: number): Candidate[] {
     out = branches.flatMap((b) => {
       const hl = fuzzy(q, b.name);
       if (!hl) return [];
-      return [cand({ kind, section: "ブランチ", label: b.name, repo: b.repo, time: b.time, labelHighlights: hl, insert: tok("b", b.repo, b.name, b.name), suggestedTitle: b.name })];
+      return [cand({ kind, section: "ブランチ", label: b.name, repo: b.repo, time: b.time, labelHighlights: hl, insert: tok("b", b.repo, b.name, b.name) })];
     });
   } else if (kind === "commit") {
     out = commits.flatMap((c) => {
       const short = c.sha.slice(0, 7);
       const hl = /^[0-9a-f]{4,}$/i.test(q) && c.sha.startsWith(q.toLowerCase()) ? [] : terms(q, c.subject);
       if (!hl) return [];
-      return [cand({ kind, section: q ? "コミット（メッセージで一致）" : "コミット", label: short, detail: c.subject, detailHighlights: hl, repo: c.repo, time: c.time, insert: tok("c", c.repo, c.sha, short), suggestedTitle: c.subject })];
+      return [cand({ kind, section: q ? "コミット（メッセージで一致）" : "コミット", label: short, detail: c.subject, detailHighlights: hl, repo: c.repo, time: c.time, insert: tok("c", c.repo, c.sha, short) })];
     });
   } else if (kind === "file") {
     out = files.flatMap(([repo, path]) => {
@@ -179,13 +174,13 @@ function search(kind: Kind, q: string, limit: number): Candidate[] {
       const base = path.split("/").pop()!;
       const dup = files.filter(([, p]) => p.endsWith("/" + base) || p === base).length > 1;
       const label = dup ? path.split("/").slice(-2).join("/") : base;
-      return [cand({ kind, section: "ファイル", label, detail: path, detailHighlights: hl, repo, insert: tok("f", repo, path, label), suggestedTitle: path })];
+      return [cand({ kind, section: "ファイル", label, detail: path, detailHighlights: hl, repo, insert: tok("f", repo, path, label) })];
     });
   } else if (kind === "skill") {
     out = skills.flatMap((s) => {
       const hl = fuzzy(q, s.name);
       if (!hl) return [];
-      return [cand({ kind, section: "スキル", label: s.name, labelHighlights: hl, repo: s.repo || null, insert: tok("s", s.repo, s.name, s.name), suggestedTitle: s.name })];
+      return [cand({ kind, section: "スキル", label: s.name, labelHighlights: hl, repo: s.repo || null, insert: tok("s", s.repo, s.name, s.name) })];
     });
   } else {
     out = fragments
@@ -252,16 +247,13 @@ export function mockBackend(): Backend {
     async listFragments(id) {
       return fragments.filter((f) => f.workspaceId === id).sort((a, b) => Number(b.pinned) - Number(a.pinned) || b.updatedAt - a.updatedAt);
     },
-    async createFragment(workspaceId, body, title) {
-      const f = frag(body, title, { workspaceId, updatedAt: Date.now() });
+    async createFragment(workspaceId, body) {
+      const f = frag(body, { workspaceId, updatedAt: Date.now() });
       fragments.push(f);
       return f;
     },
     async updateBody(id, body) {
       return find(id).body === body ? find(id) : update(id, { body });
-    },
-    async setTitle(id, title) {
-      return update(id, { title: title?.trim() || null });
     },
     async setPinned(id, pinned) {
       return update(id, { pinned }, false);
@@ -271,7 +263,7 @@ export function mockBackend(): Backend {
     },
     async duplicate(id) {
       const src = find(id);
-      const f = frag(src.body, src.title, { updatedAt: Date.now() });
+      const f = frag(src.body, { updatedAt: Date.now() });
       fragments.push(f);
       return f;
     },
