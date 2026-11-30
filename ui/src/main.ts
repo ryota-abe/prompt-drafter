@@ -1,7 +1,7 @@
 import "./style.css";
 import { type AppState, type Backend, type Fragment, type RepoStatus, type Workspace, createBackend, inTauri } from "./api";
 import { type DraftEditor, createEditor, pinSvg } from "./editor";
-import { h, relativeTime } from "./dom";
+import { fullTime, h, timeEl } from "./dom";
 import { parseTokens, renderLabels } from "./tokens";
 
 // ---- 状態 -------------------------------------------------------------------
@@ -234,7 +234,7 @@ function renderHeader() {
     ...(ws?.repos ?? []).map((r) => {
       const st = ui.app.repoStatus.find((s) => s.repo === r.name && s.source === r.source);
       const state = st?.state ?? "pending";
-      const title = state === "error" ? `取得に失敗: ${st?.message ?? ""}` : state === "ready" ? `${r.source}（${relativeTime(st?.indexedAt ?? 0)}に取得）` : `${r.source}（取得中）`;
+      const title = state === "error" ? `取得に失敗: ${st?.message ?? ""}` : state === "ready" ? `${r.source}（${fullTime(st?.indexedAt ?? 0)}に取得）` : `${r.source}（取得中）`;
       return h("span", { class: `repo-pill mono state-${state}`, title, "data-tauri-drag-region": true }, r.name);
     }),
   );
@@ -300,10 +300,13 @@ function rowContent(f: Fragment) {
     const second = rest || (f.displayTitle === lead.token.label ? "" : f.displayTitle);
     return [h("span", { class: "mono lead" }, lead.token.label), second ? h("span", { class: "row-title" }, second) : null];
   }
-  const when = f.status === "archived" && f.lastSentAt ? `${relativeTime(f.lastSentAt)}に${f.lastSentTo ?? ""}へ送信` : relativeTime(f.updatedAt);
+  const sent = f.status === "archived" && f.lastSentAt;
   return [
     h("span", { class: "row-title" }, f.displayTitle),
-    h("span", { class: "row-preview" }, `${when} · ${previewText(f)}`),
+    h("span", { class: "row-preview" }, [
+      timeEl(sent ? f.lastSentAt! : f.updatedAt),
+      `${sent ? `に${f.lastSentTo ?? ""}へ送信` : ""} · ${previewText(f)}`,
+    ]),
   ];
 }
 
@@ -380,9 +383,8 @@ function renderBanner() {
     return;
   }
   banner.hidden = false;
-  const sent = f.lastSentAt ? `${relativeTime(f.lastSentAt)}に${f.lastSentTo ?? ""}へ送信済み。` : "";
   banner.replaceChildren(
-    h("span", {}, `アーカイブした断片です。${sent}`),
+    h("span", {}, ["アーカイブした断片です。", ...(f.lastSentAt ? [timeEl(f.lastSentAt), `に${f.lastSentTo ?? ""}へ送信済み。`] : [])]),
     h("button", { type: "button", onclick: () => duplicateCurrent() }, "複製して使う"),
     h("button", { type: "button", onclick: () => unarchive(f.id) }, "作業中に戻す"),
   );
@@ -414,6 +416,8 @@ interface SwitchItem {
   section: string;
   label: string;
   sub: string;
+  /** sub の先頭に出す日時（ミリ秒） */
+  time?: number;
   mono?: string;
   fragmentId?: string;
   clip?: string;
@@ -459,7 +463,8 @@ function switchItems(): SwitchItem[] {
       section,
       label: !lead ? f.displayTitle : rest || (f.displayTitle === lead.token.label ? "" : f.displayTitle),
       mono: lead?.token.label,
-      sub: isShort(f) ? "" : `${relativeTime(f.updatedAt)} · ${previewText(f)}`,
+      sub: isShort(f) ? "" : ` · ${previewText(f)}`,
+      time: isShort(f) ? undefined : f.updatedAt,
       fragmentId: f.id,
     };
   };
@@ -539,7 +544,7 @@ function renderSwitcher() {
         [
           it.mono ? h("span", { class: "mono lead" }, it.mono) : null,
           h("span", { class: it.clip ? "mono clip-text" : "switch-label" }, it.label),
-          it.sub ? h("span", { class: "switch-sub" }, it.sub) : null,
+          it.sub ? h("span", { class: "switch-sub" }, [it.time ? timeEl(it.time) : null, it.sub]) : null,
           it.clip ? h("span", { class: "switch-action" }, "断片にする") : null,
         ],
       ),
@@ -628,7 +633,7 @@ function fillSettings(ws: Workspace, isNew: boolean) {
   st.replaceChildren(
     ...ws.repos.map((r) => {
       const s = ui.app.repoStatus.find((x) => x.source === r.source);
-      const label = !s ? "未取得" : s.state === "ready" ? `取得済み（${relativeTime(s.indexedAt ?? 0)}）` : s.state === "error" ? `失敗：${s.message ?? ""}` : "取得中…";
+      const label = !s ? "未取得" : s.state === "ready" ? ["取得済み（", timeEl(s.indexedAt ?? 0), "）"] : s.state === "error" ? `失敗：${s.message ?? ""}` : "取得中…";
       return h("li", {}, [h("span", { class: "mono" }, r.name), " ", h("span", { class: `muted state-${s?.state ?? "pending"}` }, label)]);
     }),
   );
