@@ -15,7 +15,7 @@ import {
 import { defaultKeymap, history, historyKeymap } from "@codemirror/commands";
 import type { Backend, Candidate, Kind } from "./api";
 import { KIND_NAMES, type RefToken, TOKEN_RE, decodeTokenText } from "./tokens";
-import { h, highlight, relativeTime } from "./dom";
+import { h, highlight, pinSvg, relativeTime } from "./dom";
 
 // ---- チップ -----------------------------------------------------------------
 
@@ -327,22 +327,6 @@ class AtPopup {
   destroy() {
     this.dom.remove();
   }
-}
-
-export function pinSvg(size = 16) {
-  const ns = "http://www.w3.org/2000/svg";
-  const svg = document.createElementNS(ns, "svg");
-  svg.setAttribute("width", String(size));
-  svg.setAttribute("height", String(size));
-  svg.setAttribute("viewBox", "0 0 24 24");
-  svg.setAttribute("fill", "none");
-  svg.setAttribute("stroke", "currentColor");
-  svg.setAttribute("stroke-width", "2");
-  svg.setAttribute("aria-hidden", "true");
-  const p = document.createElementNS(ns, "path");
-  p.setAttribute("d", "M12 17v5M5 17h14l-2-4V5H7v8z");
-  svg.append(p);
-  return svg;
 }
 
 export interface DraftEditor {

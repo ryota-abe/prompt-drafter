@@ -1,7 +1,7 @@
 import "./style.css";
 import { type AppState, type Backend, type Fragment, type RepoStatus, type Workspace, createBackend, inTauri } from "./api";
-import { type DraftEditor, createEditor, pinSvg } from "./editor";
-import { h, relativeTime } from "./dom";
+import { type DraftEditor, createEditor } from "./editor";
+import { archiveSvg, h, pinSvg, relativeTime, unarchiveSvg } from "./dom";
 import { parseTokens, renderLabels } from "./tokens";
 
 // ---- 状態 -------------------------------------------------------------------
@@ -145,15 +145,16 @@ async function archive(id: string) {
   render();
 }
 
-async function unarchive(id: string) {
+/** stay: 一覧のアーカイブ表示から戻すときは表示を切り替えない */
+async function unarchive(id: string, stay = false) {
   const f = await guard(backend.setStatus(id, "active"));
   if (f) upsert(f);
-  ui.filter = "active";
+  if (!stay) ui.filter = "active";
   render();
 }
 
-async function togglePin() {
-  const f = current();
+async function togglePin(id = ui.currentId) {
+  const f = ui.fragments.find((x) => x.id === id);
   if (!f) return;
   const u = await guard(backend.setPinned(f.id, !f.pinned));
   if (u) upsert(u);
@@ -324,37 +325,35 @@ function renderNav() {
     h("button", { class: "icon-button", type: "button", "aria-label": "新しい断片（Ctrl+N）", title: "新しい断片（Ctrl+N）", onclick: () => newFragment() }, "＋"),
   ]);
 
-  const item = (f: Fragment, withCheck: boolean) => {
+  // 行の右端にホバー（またはフォーカス）したときだけ出す操作
+  const action = (f: Fragment, label: string, svg: SVGSVGElement, onclick: () => void, pressed?: boolean) =>
+    h("button", { class: "row-action", type: "button", "aria-label": `${label}：${f.displayTitle}`, title: label, "aria-pressed": pressed === undefined ? undefined : String(pressed), onclick }, svg);
+  const item = (f: Fragment) => {
     const selected = f.id === ui.currentId;
     const btn = h(
       "button",
       { class: "row-main" + (isShort(f) ? " short" : " long"), type: "button", onclick: () => selectFragment(f.id), "aria-current": selected ? "true" : undefined },
       rowContent(f),
     );
-    const parts: Node[] = [];
-    if (withCheck) {
-      parts.push(
-        h("input", {
-          type: "checkbox",
-          "aria-label": `「${f.displayTitle}」をアーカイブ`,
-          title: "チェックしてアーカイブ",
-          onchange: () => archive(f.id),
-        }),
-      );
-    }
-    parts.push(btn);
-    return h("div", { class: "row" + (selected ? " selected" : ""), "data-id": f.id }, parts);
+    const actions =
+      f.status === "archived"
+        ? [action(f, "作業中に戻す", unarchiveSvg(14), () => unarchive(f.id, true))]
+        : [
+            action(f, f.pinned ? "ピン留めを外す" : "ピン留め", pinSvg(14), () => togglePin(f.id), f.pinned),
+            action(f, "アーカイブ", archiveSvg(14), () => archive(f.id)),
+          ];
+    return h("div", { class: "row" + (selected ? " selected" : ""), "data-id": f.id }, [btn, h("span", { class: "row-actions" }, actions)]);
   };
 
   const body = h("div", { class: "nav-body" });
   if (ui.filter === "active") {
     if (pinned.length) {
-      body.append(h("div", { class: "nav-section" }, "ピン留め"), ...pinned.map((f) => item(f, false)));
+      body.append(h("div", { class: "nav-section" }, "ピン留め"), ...pinned.map(item));
     }
-    body.append(h("div", { class: "nav-section" }, `作業中 ${working.length}`), ...working.map((f) => item(f, true)));
+    body.append(h("div", { class: "nav-section" }, `作業中 ${working.length}`), ...working.map(item));
     if (!working.length) body.append(h("div", { class: "nav-empty" }, "作業中の断片はありません"));
   } else {
-    body.append(h("div", { class: "nav-section" }, `アーカイブ ${archived.length}`), ...archived.map((f) => item(f, false)));
+    body.append(h("div", { class: "nav-section" }, `アーカイブ ${archived.length}`), ...archived.map(item));
     if (!archived.length) body.append(h("div", { class: "nav-empty" }, "アーカイブはまだありません"));
   }
   const foot = h(
@@ -735,7 +734,7 @@ function shell() {
       <span class="slash" aria-hidden="true">/</span>
       <input id="title-input" class="title-input" type="text" aria-label="タイトル（Enter で確定）" title="Enter でタイトルを確定" />
       <button id="pin-button" class="icon-button" type="button"></button>
-      <button id="archive-button" class="icon-button text" type="button" title="アーカイブ">アーカイブ</button>
+      <button id="archive-button" class="icon-button" type="button" aria-label="アーカイブ" title="アーカイブ"></button>
       <button id="expand-button" class="icon-button" type="button">
         <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7"></path></svg>
       </button>
@@ -790,6 +789,7 @@ function shell() {
     <div id="toasts" aria-live="polite"></div>
   </div>`;
   $("#pin-button").append(pinSvg(16));
+  $("#archive-button").append(archiveSvg(16));
 }
 
 function wire() {
@@ -801,7 +801,7 @@ function wire() {
     ui.wsMenuOpen = !ui.wsMenuOpen;
     renderWsMenu();
   };
-  $("#pin-button").onclick = togglePin;
+  $("#pin-button").onclick = () => togglePin();
   $("#archive-button").onclick = () => ui.currentId && archive(ui.currentId);
   $("#expand-button").onclick = async () => {
     ui.expanded = !ui.expanded;
