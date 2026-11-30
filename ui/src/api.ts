@@ -1,6 +1,9 @@
 // バックエンド（Tauri の Rust 側）との境界。
 // Tauri の外（ブラウザでの開発・E2E）では mock.ts の実装に切り替える。
 
+import type { DisplaySettings } from "./fonts";
+
+export type { DisplaySettings };
 export type Status = "active" | "archived";
 export type Kind = "branch" | "commit" | "file" | "skill" | "fragment";
 
@@ -94,9 +97,9 @@ export interface Backend {
   hideWindow(): Promise<void>;
   setExpanded(expanded: boolean): Promise<void>;
 
-  /** エディタ本文のフォント（CSS の font-family の名前）。null は既定 */
-  getEditorFont(): Promise<string | null>;
-  setEditorFont(family: string | null): Promise<void>;
+  /** 表示設定（エディタ本文のフォントと文字サイズ） */
+  getDisplaySettings(): Promise<DisplaySettings>;
+  setDisplaySettings(settings: DisplaySettings): Promise<void>;
 
   /** バックエンドからの通知 */
   onSummoned(cb: (s: AppState) => void): void;
@@ -138,8 +141,8 @@ async function tauriBackend(): Promise<Backend> {
       const w = getCurrentWindow();
       await w.setSize(expanded ? new LogicalSize(1100, 720) : new LogicalSize(640, 420));
     },
-    getEditorFont: () => invoke("get_editor_font"),
-    setEditorFont: (family) => invoke("set_editor_font", { family }),
+    getDisplaySettings: () => invoke("get_display_settings"),
+    setDisplaySettings: (settings) => invoke("set_display_settings", { settings }),
     onSummoned(cb) {
       listen<AppState>("summoned", (e) => cb(e.payload));
     },

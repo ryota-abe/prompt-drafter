@@ -196,18 +196,40 @@ await test("表示設定でエディタのフォントを選び、既定のフ�
   // 開き直すと保存した値が選ばれている
   await openDisplay(page);
   assert.equal(await page.inputValue("#editor-font"), "Meiryo");
+  assert.equal(await page.inputValue("#editor-font-size"), "14");
 });
 
-await test("表示設定をキャンセルすると元のフォントに戻す", async (page) => {
+const editorSize = (page) => page.evaluate(() => getComputedStyle(document.querySelector("#editor .cm-editor")).fontSize);
+const chipSize = (page) => page.evaluate(() => parseFloat(getComputedStyle(document.querySelector("#editor .chip")).fontSize));
+
+await test("表示設定でエディタの文字サイズを変え、チップも合わせて大きくする", async (page) => {
+  assert.equal(await editorSize(page), "14px");
+  const chipBefore = await chipSize(page);
+  await openDisplay(page);
+  await page.selectOption("#editor-font-size", "18");
+  await page.click("#display button[type=submit]");
+  await page.waitForSelector("#display", { state: "hidden" });
+  assert.equal(await editorSize(page), "18px");
+  assert.ok((await chipSize(page)) > chipBefore);
+  // UI の他の部分は変えない
+  assert.equal(await page.evaluate(() => getComputedStyle(document.body).fontSize), "13px");
+  await openDisplay(page);
+  assert.equal(await page.inputValue("#editor-font-size"), "18");
+});
+
+await test("表示設定をキャンセルすると元のフォントと文字サイズに戻す", async (page) => {
   const before = await editorFont(page);
   await openDisplay(page);
   await page.selectOption("#editor-font", "Yu Mincho");
+  await page.selectOption("#editor-font-size", "22");
   // 選んだ時点でエディタにも反映して見比べられる
   assert.ok((await editorFont(page)).startsWith('"Yu Mincho"'));
+  assert.equal(await editorSize(page), "22px");
   await page.keyboard.press("Escape");
   await page.waitForSelector("#display", { state: "hidden" });
   // close イベントはダイアログが閉じたあとに届く
   await page.waitForFunction((b) => getComputedStyle(document.querySelector("#editor .cm-scroller")).fontFamily === b, before, { timeout: 2000 });
+  assert.equal(await editorSize(page), "14px");
 });
 
 await browser.close();

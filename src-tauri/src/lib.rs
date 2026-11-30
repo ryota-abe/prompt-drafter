@@ -6,7 +6,7 @@ use drafter_core::complete::{complete as run_complete, Candidate, CompleteContex
 use drafter_core::store::Status;
 use drafter_core::token::{render_for_send, RenderMode};
 use drafter_core::workspace::{detect_workspace, import_code_workspace as import_ws, RepoSpec, Workspace};
-use state::{App, AppStateView, FragmentView, RepoStatus};
+use state::{App, AppStateView, DisplaySettings, FragmentView, RepoStatus};
 use std::path::Path;
 use std::time::Duration;
 use tauri::menu::{Menu, MenuItem};
@@ -22,8 +22,6 @@ fn err(e: impl std::fmt::Display) -> String {
 
 /// 既定の呼び出しホットキー（設定 `hotkey` で変更できる）
 const DEFAULT_HOTKEY: &str = "Ctrl+Alt+Space";
-/// エディタ本文のフォントを保存する設定のキー（空なら既定）
-const KEY_EDITOR_FONT: &str = "editor_font";
 /// リポジトリを取得し直す間隔
 const FETCH_INTERVAL: Duration = Duration::from_secs(10 * 60);
 
@@ -35,16 +33,13 @@ fn get_state(app: State<'_, App>) -> CmdResult<AppStateView> {
 }
 
 #[tauri::command]
-fn get_editor_font(app: State<'_, App>) -> CmdResult<Option<String>> {
-    let v = app.store().get_kv(KEY_EDITOR_FONT).map_err(err)?;
-    Ok(v.filter(|s| !s.is_empty()))
+fn get_display_settings(app: State<'_, App>) -> CmdResult<DisplaySettings> {
+    state::load_display_settings(&app.store()).map_err(err)
 }
 
 #[tauri::command]
-fn set_editor_font(app: State<'_, App>, family: Option<String>) -> CmdResult<()> {
-    app.store()
-        .set_kv(KEY_EDITOR_FONT, family.as_deref().unwrap_or(""))
-        .map_err(err)
+fn set_display_settings(app: State<'_, App>, settings: DisplaySettings) -> CmdResult<()> {
+    state::save_display_settings(&app.store(), &settings).map_err(err)
 }
 
 #[tauri::command]
@@ -374,8 +369,8 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             get_state,
-            get_editor_font,
-            set_editor_font,
+            get_display_settings,
+            set_display_settings,
             set_current_workspace,
             save_workspace,
             delete_workspace,

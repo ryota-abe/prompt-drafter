@@ -2,7 +2,7 @@ import "./style.css";
 import { type AppState, type Backend, type Fragment, type RepoStatus, type Workspace, createBackend, inTauri } from "./api";
 import { type DraftEditor, createEditor, pinSvg } from "./editor";
 import { h, relativeTime } from "./dom";
-import { EDITOR_FONTS, applyEditorFont, editorFontStack, normalizeEditorFont } from "./fonts";
+import { DEFAULT_EDITOR_FONT_SIZE, type DisplaySettings, EDITOR_FONTS, EDITOR_FONT_SIZES, applyDisplay, normalizeDisplay } from "./fonts";
 import { parseTokens, renderLabels } from "./tokens";
 
 // ---- 状態 -------------------------------------------------------------------
@@ -687,48 +687,56 @@ async function importWorkspace() {
 
 // ---- 表示設定 ---------------------------------------------------------------
 
-/** 保存済みのエディタのフォント（null は既定） */
-let editorFont: string | null = null;
+/** 保存済みの表示設定 */
+let display: DisplaySettings = { editorFont: null, editorFontSize: null };
 let displaySaved = false;
 
-function setEditorFont(family: string | null) {
-  applyEditorFont(family);
+function setDisplay(d: DisplaySettings) {
+  applyDisplay(d);
   // 行の高さが変わるので測り直す
   editor.view.requestMeasure();
 }
 
-function previewFont(family: string | null) {
-  $("#font-preview").style.fontFamily = editorFontStack(family);
-  setEditorFont(family);
+/** ダイアログで選んでいる値 */
+function displayFromForm(): DisplaySettings {
+  return normalizeDisplay({
+    editorFont: $<HTMLSelectElement>("#editor-font").value,
+    editorFontSize: Number($<HTMLSelectElement>("#editor-font-size").value),
+  });
 }
 
 function openDisplay() {
   ui.wsMenuOpen = false;
   renderWsMenu();
-  const sel = $<HTMLSelectElement>("#editor-font");
-  sel.replaceChildren(
+  const font = $<HTMLSelectElement>("#editor-font");
+  font.replaceChildren(
     h("option", { value: "" }, "既定（Yu Gothic UI ほか）"),
     ...EDITOR_FONTS.map((f) => h("option", { value: f.family }, f.label)),
   );
-  sel.value = editorFont ?? "";
-  previewFont(editorFont);
+  font.value = display.editorFont ?? "";
+  const size = $<HTMLSelectElement>("#editor-font-size");
+  size.replaceChildren(
+    ...EDITOR_FONT_SIZES.map((n) => h("option", { value: String(n) }, n === DEFAULT_EDITOR_FONT_SIZE ? `${n}（既定）` : String(n))),
+  );
+  size.value = String(display.editorFontSize ?? DEFAULT_EDITOR_FONT_SIZE);
+  setDisplay(display);
   displaySaved = false;
   $<HTMLDialogElement>("#display").showModal();
-  sel.focus();
+  font.focus();
 }
 
 async function saveDisplay(e: Event) {
   e.preventDefault();
-  const family = normalizeEditorFont($<HTMLSelectElement>("#editor-font").value);
-  if (!(await guard(backend.setEditorFont(family).then(() => true)))) return;
-  editorFont = family;
+  const d = displayFromForm();
+  if (!(await guard(backend.setDisplaySettings(d).then(() => true)))) return;
+  display = d;
   displaySaved = true;
   $<HTMLDialogElement>("#display").close();
 }
 
-/** 保存せずに閉じたら（キャンセル、Esc）元のフォントに戻す */
+/** 保存せずに閉じたら（キャンセル、Esc）元の表示に戻す */
 function onDisplayClosed() {
-  if (!displaySaved) setEditorFont(editorFont);
+  if (!displaySaved) setDisplay(display);
   editor.focus();
 }
 
@@ -836,8 +844,12 @@ function shell() {
     <dialog id="display">
       <form id="display-form" method="dialog">
         <h2>表示設定</h2>
-        <label>エディタのフォント<span class="hint">PC に入っていないフォントは既定のフォントで表示します</span>
-          <select id="editor-font"></select></label>
+        <div class="field-row">
+          <label class="grow">エディタのフォント<span class="hint">PC に入っていないフォントは既定のフォントで表示します</span>
+            <select id="editor-font"></select></label>
+          <label>文字サイズ<span class="hint">px</span>
+            <select id="editor-font-size"></select></label>
+        </div>
         <div id="font-preview" class="font-preview" aria-hidden="true">プロンプトの1行目がタイトルになります
 @ で参照を挿入 · auth.ts 0O 1lI</div>
         <div class="dialog-actions">
@@ -901,7 +913,8 @@ function wire() {
   $("#display-form").addEventListener("submit", saveDisplay);
   $("#display-cancel").onclick = () => $<HTMLDialogElement>("#display").close();
   $("#display").addEventListener("close", onDisplayClosed);
-  $<HTMLSelectElement>("#editor-font").addEventListener("change", (e) => previewFont(normalizeEditorFont((e.target as HTMLSelectElement).value)));
+  // 選んだ時点でエディタにも反映して見比べられるようにする
+  for (const id of ["#editor-font", "#editor-font-size"]) $(id).addEventListener("change", () => setDisplay(displayFromForm()));
   document.addEventListener("keydown", onKey, true);
 }
 
@@ -927,8 +940,8 @@ function onIndexUpdated(st: RepoStatus[]) {
 async function main() {
   shell();
   backend = await createBackend();
-  editorFont = normalizeEditorFont(await backend.getEditorFont().catch(() => null));
-  applyEditorFont(editorFont);
+  display = normalizeDisplay(await backend.getDisplaySettings().catch(() => null));
+  applyDisplay(display);
   document.body.classList.toggle("in-browser", !inTauri);
   editor = createEditor($("#editor"), {
     backend,

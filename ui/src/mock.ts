@@ -1,7 +1,7 @@
 // ブラウザで UI を動かすための仮のバックエンド（Tauri の外でだけ使う）。
 // 補完の並べ方は Rust 側（drafter-core::complete）を簡略化したもの。
 
-import type { AppState, Backend, Candidate, Fragment, Kind, RepoStatus, Status, Workspace } from "./api";
+import type { AppState, Backend, Candidate, DisplaySettings, Fragment, Kind, RepoStatus, Status, Workspace } from "./api";
 import { encodeToken, parseTokens, renderLabels } from "./tokens";
 
 const now = Date.now();
@@ -107,7 +107,7 @@ let fragments: Fragment[] = [
 ];
 
 const recentRefs: string[] = [];
-let editorFont: string | null = null;
+let display: DisplaySettings = { editorFont: null, editorFontSize: null };
 const history = ["TypeError: Cannot read properties of undefined (reading 'token')", "npm run test -- checkout"];
 
 function fuzzy(q: string, text: string): [number, number][] | null {
@@ -306,11 +306,11 @@ export function mockBackend(): Backend {
     async refreshRepos() {},
     async hideWindow() {},
     async setExpanded() {},
-    async getEditorFont() {
-      return editorFont;
+    async getDisplaySettings() {
+      return display;
     },
-    async setEditorFont(family) {
-      editorFont = family;
+    async setDisplaySettings(settings) {
+      display = settings;
     },
     onSummoned() {},
     onIndexUpdated() {},

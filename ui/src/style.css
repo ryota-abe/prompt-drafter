@@ -24,6 +24,7 @@
   --mono: "Cascadia Mono", "JetBrains Mono", Consolas, "Noto Sans Mono CJK JP", monospace;
   /* エディタ本文のフォント。表示設定で選ぶと、選んだフォントのあとに --sans を付けた値で上書きする */
   --editor-font: var(--sans);
+  --editor-font-size: 14px;
   color-scheme: light;
 }
 
@@ -429,7 +430,7 @@ body.expanded #nav {
 }
 #editor .cm-editor {
   height: 100%;
-  font-size: 14px;
+  font-size: var(--editor-font-size);
   background: var(--bg);
   color: var(--text);
 }
@@ -459,7 +460,8 @@ body.expanded #editor .cm-content {
 
 .chip {
   font-family: var(--mono);
-  font-size: 12px;
+  /* 本文の文字サイズに合わせる（既定の 14px で 12px） */
+  font-size: 0.86em;
   background: var(--chip-bg);
   color: var(--chip-fg);
   border-radius: 4px;
@@ -800,9 +802,20 @@ dialog select {
   background: var(--bg);
   color: var(--text);
 }
+.field-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 10px;
+}
+.field-row .grow {
+  flex: 1;
+  min-width: 200px;
+}
 .font-preview {
   white-space: pre-wrap;
-  font-size: 14px;
+  font-family: var(--editor-font);
+  font-size: var(--editor-font-size);
   line-height: 2;
   padding: 6px 10px;
   border: 1px solid var(--line);
