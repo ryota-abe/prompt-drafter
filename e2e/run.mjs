@@ -59,6 +59,34 @@ await test("@c でコミットを検索してチップを挿入する", async (p
   assert.equal(await page.locator(".cm-content .chip", { hasText: "9f8e7d6" }).count(), 1);
 });
 
+await test("@c はコミットを git log --graph のようなツリーで出す", async (page) => {
+  await page.click(".cm-content");
+  await page.keyboard.press("Control+End");
+  await page.keyboard.type("@c ");
+  await page.waitForSelector(".at-item.graph-row");
+  const sections = await page.$$eval(".at-section", (els) => els.map((e) => e.textContent));
+  assert.ok(sections.includes("コミット · api") && sections.includes("コミット · web"), String(sections));
+  const rows = await page.$$eval(".at-item.graph-row", (els) =>
+    els.map((e) => ({
+      label: e.querySelector(".at-label").textContent,
+      refs: [...e.querySelectorAll(".ref-badge")].map((b) => b.textContent),
+      lanes: Number(e.querySelector("svg.graph").getAttribute("width")) / 12,
+      merge: !!e.querySelector(".g-merge"),
+    })),
+  );
+  // 履歴の順（マージ → 両側 → 分岐元）。マージは 2 列に分かれる
+  assert.deepEqual(rows.slice(0, 4).map((r) => r.label), ["e1f2a3b", "a1b2c3d", "9f8e7d6", "c0c1c2c"]);
+  assert.deepEqual(rows[0].refs, ["main"]);
+  assert.equal(rows[0].merge, true);
+  assert.deepEqual(rows.map((r) => r.lanes).slice(0, 5), [2, 2, 2, 2, 2]);
+  assert.deepEqual(rows[3].refs, ["v0.1.0"]);
+  // 絞り込んでも一致したもの同士を線でつなぐ
+  await page.keyboard.type("リトライ");
+  await page.waitForFunction(() => [...document.querySelectorAll(".at-section")].some((e) => e.textContent.includes("メッセージで一致")));
+  const labels = await page.$$eval(".at-item.graph-row .at-label", (els) => els.map((e) => e.textContent));
+  assert.deepEqual(labels, ["a1b2c3d", "9f8e7d6", "4c5d6e7"]);
+});
+
 await test("Tab で種類を切り替え、Esc で閉じる", async (page) => {
   await page.click(".cm-content");
   await page.keyboard.press("Control+End");

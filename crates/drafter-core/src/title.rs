@@ -61,7 +61,7 @@ mod tests {
     fn suggestions() {
         let idx = RepoIndex {
             repo: "api".into(),
-            commits: vec![Commit { sha: "a1b2c3d4".into(), short: "a1b2c3d".into(), time: 0, subject: "リトライ処理".into() }],
+            commits: vec![Commit { sha: "a1b2c3d4".into(), short: "a1b2c3d".into(), time: 0, subject: "リトライ処理".into(), ..Default::default() }],
             ..Default::default()
         };
         let sha = RefToken::new(RefKind::Commit, "api", "a1b2c3d4", "a1b2c3d").encode();

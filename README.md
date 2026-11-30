@@ -21,7 +21,7 @@ AI に送る前のプロンプトを、Git の参照（ブランチ、コミッ�
    | 入力  | 候補     | 検索の仕方                                   |
    |-------|----------|----------------------------------------------|
    | `@b`  | ブランチ | 名前。最終コミットの新しい順                 |
-   | `@c`  | コミット | メッセージで検索（`@c リトライ`）し、短い SHA を挿入。SHA の前方一致も可 |
+   | `@c`  | コミット | `git log --graph` のようなツリー（ブランチ・タグ付き）で表示。メッセージで検索（`@c リトライ`）し、短い SHA を挿入。SHA の前方一致も可。絞り込むと一致したコミット同士を線でつなぐ |
    | `@f`  | ファイル | パスの曖昧検索。同名ファイルがあるときだけ区別できる最小限のパスを付ける |
    | `@s`  | スキル   | `.claude/skills/`、`.cursor/rules/`、`~/.claude/skills/` などのスキル名 |
    | `@n`  | 断片     | タイトルと本文。挿入すると中身をコピー       |
@@ -66,13 +66,14 @@ crates/drafter-core   OS にも UI にも依存しない中核（Linux でテス
   workspace.rs        ワークスペース、.code-workspace の取り込み、ウィンドウタイトルからの判定
   git.rs              blob なしベアクローン、fetch、索引（ブランチ／コミット／ファイル）
   skills.rs           スキルの走査
-  complete.rs         @ 補完の検索と並べ方
+  complete.rs         @ 補完の検索と並べ方（@c のツリー用に、絞り込み時の親の置き換えも）
   title.rs            タイトルの提案
 crates/drafter-os     OS 連携のトレイト（Platform）と実装
   lib.rs              トレイトと DummyPlatform（Linux での開発・テスト用）
   windows_impl.rs     前面ウィンドウの取得、フォーカスを戻して Ctrl+V、クリップボード履歴（WinRT）
 src-tauri             Tauri 本体：コマンド、ホットキー、トレイ、定期取得
 ui                    TypeScript + CodeMirror 6 の画面（Tauri の外ではモックのバックエンドで動く）
+  src/graph.ts        @c のツリーのレーン割り当てと SVG
 e2e/run.mjs           モックのバックエンドでの UI の E2E
 ```
 

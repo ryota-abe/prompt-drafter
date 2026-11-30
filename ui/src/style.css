@@ -20,6 +20,15 @@
   --warn-fg: #6b4e12;
   --danger: #b3261e;
   --shadow: 0 8px 24px rgba(0, 0, 0, 0.14);
+  /* コミットのツリーの線の色 */
+  --g0: #2f5bd3;
+  --g1: #c2410c;
+  --g2: #15803d;
+  --g3: #a21caf;
+  --g4: #0e7490;
+  --g5: #b45309;
+  --g6: #be123c;
+  --g7: #4d7c0f;
   --sans: "Yu Gothic UI", "Meiryo UI", "Noto Sans JP", "Noto Sans CJK JP", system-ui, sans-serif;
   --mono: "Cascadia Mono", "JetBrains Mono", Consolas, "Noto Sans Mono CJK JP", monospace;
   color-scheme: light;
@@ -46,6 +55,14 @@
     --warn-fg: #f0d9a0;
     --danger: #ff8a80;
     --shadow: 0 8px 24px rgba(0, 0, 0, 0.5);
+    --g0: #7b9bf0;
+    --g1: #fb923c;
+    --g2: #4ade80;
+    --g3: #e879f9;
+    --g4: #22d3ee;
+    --g5: #fbbf24;
+    --g6: #fb7185;
+    --g7: #a3e635;
     color-scheme: dark;
   }
 }
@@ -635,6 +652,61 @@ body.expanded #editor .cm-content {
   color: var(--muted);
   white-space: nowrap;
   font-size: 11px;
+}
+/* @c のツリー表示：行の上下いっぱいに線を引くため、行の高さを固定して余白をなくす */
+.at-item.graph-row {
+  padding-top: 0;
+  padding-bottom: 0;
+  height: 26px;
+  gap: 6px;
+}
+.graph {
+  flex: none;
+  display: block;
+  overflow: hidden;
+}
+.g-line {
+  fill: none;
+  stroke-width: 1.6;
+}
+.g-dot {
+  stroke-width: 1.6;
+}
+.g-merge {
+  fill: var(--bg);
+}
+.at-item.selected .g-merge {
+  fill: var(--chip-bg);
+}
+.g-c0 { --g: var(--g0); }
+.g-c1 { --g: var(--g1); }
+.g-c2 { --g: var(--g2); }
+.g-c3 { --g: var(--g3); }
+.g-c4 { --g: var(--g4); }
+.g-c5 { --g: var(--g5); }
+.g-c6 { --g: var(--g6); }
+.g-c7 { --g: var(--g7); }
+.g-line,
+.g-dot {
+  stroke: var(--g);
+}
+.g-dot:not(.g-merge) {
+  fill: var(--g);
+}
+.ref-badge {
+  flex: none;
+  max-width: 30%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 10px;
+  padding: 0 5px;
+  border-radius: 4px;
+  border: 1px solid var(--line-strong);
+  color: var(--text-2);
+}
+.ref-badge.tag {
+  border-style: dashed;
 }
 .pin-icon {
   color: var(--chip-fg);

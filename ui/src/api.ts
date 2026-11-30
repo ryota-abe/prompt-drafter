@@ -46,6 +46,16 @@ export interface Candidate {
   fragmentId: string | null;
   pinned: boolean;
   suggestedTitle: string | null;
+  /** `@c` のツリー表示用（種類をコミットに絞ったときだけ） */
+  commit: CommitNode | null;
+}
+
+export interface CommitNode {
+  sha: string;
+  /** 同じ見出しの中で線をつなぐ親（絞り込み時は一致したコミットのうち最も近い祖先） */
+  parents: string[];
+  /** ブランチ・タグ */
+  refs: string[];
 }
 
 export interface TargetWindow {
