@@ -1,7 +1,7 @@
 // ブラウザで UI を動かすための仮のバックエンド（Tauri の外でだけ使う）。
 // 補完の並べ方は Rust 側（drafter-core::complete）を簡略化したもの。
 
-import type { AppState, Backend, Candidate, Fragment, Kind, RepoStatus, Status, Workspace } from "./api";
+import type { AppState, Backend, Candidate, Fragment, ImportSummary, Kind, RepoStatus, Status, Workspace } from "./api";
 import { encodeToken, parseTokens, renderLabels } from "./tokens";
 
 const now = Date.now();
@@ -224,8 +224,11 @@ export function mockBackend(): Backend {
     target: { handle: 1, title: "auth.ts - web - Cursor", app: "Cursor", displayName: "Cursor" },
     repoStatus: status(),
   });
-  const w = window as unknown as { __mockSent: { text: string; keep: boolean }[] };
+  const w = window as unknown as { __mockSent: { text: string; keep: boolean }[]; __mockFiles: Record<string, string> };
   w.__mockSent = [];
+  // 書き出したファイル（パス → 中身）。E2E から読み書きする
+  w.__mockFiles = {};
+  let lastExport: string | null = null;
   const api: Backend = {
     async getState() {
       return state();
@@ -248,6 +251,37 @@ export function mockBackend(): Backend {
     },
     async pickCodeWorkspace() {
       return null;
+    },
+    async pickExportPath(defaultName) {
+      return defaultName;
+    },
+    async pickImportPath() {
+      return lastExport ?? Object.keys(w.__mockFiles)[0] ?? null;
+    },
+    async exportData(path) {
+      const strip = ({ displayTitle: _d, suggestedTitle: _s, ...f }: Fragment) => f;
+      const data = { format: "prompt-drafter-export", version: 1, exportedAt: Date.now(), workspaces, fragments: fragments.map(strip), sends: [] };
+      w.__mockFiles[path] = JSON.stringify(data, null, 2);
+      lastExport = path;
+      return fragments.length;
+    },
+    async importData(path) {
+      const text = w.__mockFiles[path];
+      if (text === undefined) throw new Error(`${path} を読めませんでした`);
+      const data = JSON.parse(text);
+      if (data.format !== "prompt-drafter-export") throw new Error("プロンプト下書きツールの書き出しファイルではありません");
+      const sum: ImportSummary = { workspacesAdded: 0, workspacesSkipped: 0, fragmentsAdded: 0, fragmentsUpdated: 0, fragmentsSkipped: 0, sendsAdded: 0 };
+      for (const x of (data.workspaces ?? []) as Workspace[]) {
+        if (workspaces.some((y) => y.id === x.id)) sum.workspacesSkipped++;
+        else (workspaces.push(x), sum.workspacesAdded++);
+      }
+      for (const x of (data.fragments ?? []) as Fragment[]) {
+        const local = fragments.find((y) => y.id === x.id);
+        if (!local) (fragments.push(withTitles(x)), sum.fragmentsAdded++);
+        else if (x.updatedAt > local.updatedAt) (fragments = fragments.map((y) => (y.id === x.id ? withTitles(x) : y)), sum.fragmentsUpdated++);
+        else sum.fragmentsSkipped++;
+      }
+      return sum;
     },
     async listFragments(id) {
       return fragments.filter((f) => f.workspaceId === id).sort((a, b) => Number(b.pinned) - Number(a.pinned) || b.updatedAt - a.updatedAt);

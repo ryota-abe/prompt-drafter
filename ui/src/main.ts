@@ -279,6 +279,9 @@ function renderWsMenu() {
     h("button", { class: "menu-item", role: "menuitem", hidden: !currentWs(), onclick: () => openSettings(currentWs()) }, "このワークスペースを編集…"),
     h("button", { class: "menu-item", role: "menuitem", onclick: () => openSettings(null) }, "新しいワークスペース…"),
     h("button", { class: "menu-item", role: "menuitem", onclick: () => { ui.wsMenuOpen = false; renderWsMenu(); guard(backend.refreshRepos()); toast("リポジトリを取得しています"); } }, "リポジトリを今すぐ取得"),
+    h("hr"),
+    h("button", { class: "menu-item", role: "menuitem", id: "export-data", onclick: exportData }, "データを書き出す…"),
+    h("button", { class: "menu-item", role: "menuitem", id: "import-data", onclick: importData }, "データを読み込む…"),
   );
 }
 
@@ -681,6 +684,46 @@ async function importWorkspace() {
   };
   editingWs = merged;
   fillSettings(merged, $("#ws-delete").hidden === true);
+}
+
+// ---- データの書き出しと読み込み ---------------------------------------------------
+
+function closeWsMenu() {
+  ui.wsMenuOpen = false;
+  renderWsMenu();
+}
+
+async function exportData() {
+  closeWsMenu();
+  await flushSave();
+  const d = new Date();
+  const stamp = `${d.getFullYear()}${String(d.getMonth() + 1).padStart(2, "0")}${String(d.getDate()).padStart(2, "0")}`;
+  const path = await guard(backend.pickExportPath(`prompt-drafter-${stamp}.json`));
+  if (!path) return;
+  const n = await guard(backend.exportData(path));
+  if (n !== undefined) toast(`断片 ${n} 件とワークスペースを書き出しました`);
+}
+
+async function importData() {
+  closeWsMenu();
+  await flushSave();
+  const path = await guard(backend.pickImportPath());
+  if (!path) return;
+  const sum = await guard(backend.importData(path));
+  if (!sum) return;
+  ui.app = (await guard(backend.getState())) ?? ui.app;
+  if (!ui.app.currentWorkspaceId && ui.app.workspaces[0]) {
+    await guard(backend.setCurrentWorkspace(ui.app.workspaces[0].id));
+    ui.app.currentWorkspaceId = ui.app.workspaces[0].id;
+  }
+  await loadWorkspace();
+  const parts = [
+    sum.fragmentsAdded && `断片 ${sum.fragmentsAdded} 件を追加`,
+    sum.fragmentsUpdated && `${sum.fragmentsUpdated} 件を更新`,
+    sum.workspacesAdded && `ワークスペース ${sum.workspacesAdded} 件を追加`,
+  ].filter(Boolean);
+  toast(parts.length ? `${parts.join("、")}しました` : "新しいデータはありませんでした");
+  if (sum.workspacesAdded) toast("リポジトリのパスがこの PC と違う場合は、ワークスペースを編集して直してください");
 }
 
 // ---- キー操作 ---------------------------------------------------------------

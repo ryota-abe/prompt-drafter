@@ -161,6 +161,37 @@ await test("Ctrl+B で一覧を隠す", async (page) => {
   assert.equal(await page.isVisible("#nav"), true);
 });
 
+await test("データを書き出し、別の PC で書いた断片を読み込む", async (page) => {
+  await page.click("#ws-button");
+  await page.click("#export-data");
+  await page.waitForSelector(".toast", { hasText: "書き出しました" });
+  const files = await page.evaluate(() => window.__mockFiles);
+  const [name] = Object.keys(files);
+  assert.match(name, /^prompt-drafter-\d{8}\.json$/);
+  const data = JSON.parse(files[name]);
+  assert.equal(data.format, "prompt-drafter-export");
+  assert.equal(data.workspaces[0].name, "決済リニューアル");
+  assert.ok(data.fragments.some((f) => f.title === "決済Webhookの再送設計"));
+
+  // 別の PC で断片を1つ足したファイルにする
+  const t = Date.now();
+  data.fragments.push({ ...data.fragments[0], id: "from-other-pc", title: "別の PC で書いた断片", body: "向こうで書いた", pinned: false, status: "active", createdAt: t, updatedAt: t });
+  await page.evaluate(([n, text]) => (window.__mockFiles[n] = text), [name, JSON.stringify(data)]);
+
+  const before = await page.locator("#nav .row").count();
+  await page.click("#ws-button");
+  await page.click("#import-data");
+  await page.waitForSelector(".toast", { hasText: "断片 1 件を追加しました" });
+  assert.equal(await page.locator("#nav .row").count(), before + 1);
+  assert.equal(await page.locator("#nav .row", { hasText: "別の PC で書いた断片" }).count(), 1);
+
+  // もう一度読み込んでも増えない
+  await page.click("#ws-button");
+  await page.click("#import-data");
+  await page.waitForSelector(".toast", { hasText: "新しいデータはありませんでした" });
+  assert.equal(await page.locator("#nav .row").count(), before + 1);
+});
+
 await browser.close();
 await server.close();
 console.log(failed ? `\n${failed} 件失敗` : "\nすべて成功");
