@@ -2,6 +2,7 @@
 
 mod state;
 
+use drafter_core::backup::ImportSummary;
 use drafter_core::complete::{complete as run_complete, Candidate, CompleteContext, Kind};
 use drafter_core::store::Status;
 use drafter_core::token::{render_for_send, RenderMode};
@@ -59,6 +60,26 @@ fn delete_workspace(app: State<'_, App>, id: String) -> CmdResult<()> {
 #[tauri::command]
 fn import_code_workspace(path: String) -> CmdResult<Workspace> {
     import_ws(Path::new(&path)).map_err(err)
+}
+
+// ---- 書き出しと読み込み -------------------------------------------------------
+
+/// すべてのデータを JSON ファイルに書き出す。書き出した断片の数を返す。
+#[tauri::command]
+fn export_data(app: State<'_, App>, path: String) -> CmdResult<usize> {
+    let data = app.store().export_to_file(Path::new(&path)).map_err(err)?;
+    Ok(data.fragments.len())
+}
+
+/// 書き出したファイルを読み込んで統合し、増えたリポジトリを取得する。
+#[tauri::command]
+fn import_data(handle: AppHandle, app: State<'_, App>, path: String) -> CmdResult<ImportSummary> {
+    let summary = app.store().import_from_file(Path::new(&path)).map_err(err)?;
+    if summary.workspaces_added > 0 {
+        app.reload_local_skills();
+        state::spawn_sync(handle, app.all_repos());
+    }
+    Ok(summary)
 }
 
 // ---- 断片 -------------------------------------------------------------------
@@ -189,6 +210,23 @@ fn hide_window(handle: AppHandle) -> CmdResult<()> {
         w.hide().map_err(err)?;
     }
     Ok(())
+}
+
+// ---- 画面の設定 ---------------------------------------------------------------
+
+/// 画面の設定は `kv` に `ui.` を付けて置く（ホットキーなどアプリ本体の設定と混ざらないように）
+fn ui_setting_key(key: &str) -> String {
+    format!("ui.{key}")
+}
+
+#[tauri::command]
+fn get_ui_setting(app: State<'_, App>, key: String) -> CmdResult<Option<String>> {
+    app.store().get_kv(&ui_setting_key(&key)).map_err(err)
+}
+
+#[tauri::command]
+fn set_ui_setting(app: State<'_, App>, key: String, value: String) -> CmdResult<()> {
+    app.store().set_kv(&ui_setting_key(&key), &value).map_err(err)
 }
 
 #[tauri::command]
@@ -363,6 +401,8 @@ pub fn run() {
             save_workspace,
             delete_workspace,
             import_code_workspace,
+            export_data,
+            import_data,
             list_fragments,
             create_fragment,
             update_body,
@@ -378,6 +418,8 @@ pub fn run() {
             refresh_repos,
             hide_window,
             repo_status,
+            get_ui_setting,
+            set_ui_setting,
         ])
         .run(tauri::generate_context!())
         .expect("アプリを起動できませんでした");

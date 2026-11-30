@@ -1,6 +1,6 @@
 // CodeMirror 6 のエディタ。参照トークンをチップで表示し、`@` で参照を、`/` でスキルを補完する。
 
-import { EditorState, Prec, StateField, type Text } from "@codemirror/state";
+import { Compartment, EditorSelection, EditorState, Prec, StateField, type Text, Transaction } from "@codemirror/state";
 import {
   Decoration,
   type DecorationSet,
@@ -9,13 +9,16 @@ import {
   ViewPlugin,
   type ViewUpdate,
   WidgetType,
+  drawSelection,
   keymap,
   placeholder,
 } from "@codemirror/view";
 import { defaultKeymap, history, historyKeymap } from "@codemirror/commands";
+import { Vim, getCM, vim } from "@replit/codemirror-vim";
 import type { Backend, Candidate, Kind } from "./api";
 import { KIND_NAMES, type RefToken, TOKEN_RE, decodeTokenText } from "./tokens";
-import { h, highlight, relativeTime } from "./dom";
+import { h, highlight, pinSvg, timeEl } from "./dom";
+import { type GraphRow, graphSvg, layoutGraph } from "./graph";
 
 // ---- タイトル行 ---------------------------------------------------------------
 
@@ -126,6 +129,134 @@ export interface EditorOptions {
   onSaveAsFragment: (body: string) => void;
   /** 取得中のリポジトリがあるか（候補が空のときの表示用） */
   syncing: () => boolean;
+  /** Vim のモードが変わった（Vim を切ったときは null） */
+  onVimMode?: (mode: VimMode | null) => void;
+  /** Vim の `:w` */
+  onVimWrite?: () => void;
+  /** Vim の `:q` */
+  onVimQuit?: () => void;
+}
+
+// ---- Vim --------------------------------------------------------------------
+
+export type VimMode = "normal" | "insert" | "visual" | "visual-line" | "visual-block" | "replace";
+
+function vimModeOf(e: { mode: string; subMode?: string }): VimMode {
+  if (e.mode === "visual") return e.subMode === "linewise" ? "visual-line" : e.subMode === "blockwise" ? "visual-block" : "visual";
+  return e.mode === "insert" || e.mode === "replace" ? e.mode : "normal";
+}
+
+/** Ex コマンドは Vim 全体で1組なので、開いているエディタの設定を差し替えて呼ぶ */
+let exTarget: EditorOptions | null = null;
+let exDefined = false;
+function defineExCommands() {
+  if (exDefined) return;
+  exDefined = true;
+  Vim.defineEx("write", "w", () => exTarget?.onVimWrite?.());
+  Vim.defineEx("quit", "q", () => exTarget?.onVimQuit?.());
+  Vim.defineEx("wq", "wq", () => {
+    exTarget?.onVimWrite?.();
+    exTarget?.onVimQuit?.();
+  });
+  Vim.defineEx("xit", "x", () => {
+    exTarget?.onVimWrite?.();
+    exTarget?.onVimQuit?.();
+  });
+}
+
+/** pos を内側（両端を除く）に含むチップの範囲 */
+function chipAround(doc: Text, pos: number): { from: number; to: number } | null {
+  const line = doc.lineAt(pos);
+  for (const m of line.text.matchAll(new RegExp(TOKEN_RE.source, "g"))) {
+    const from = line.from + m.index!;
+    const to = from + m[0].length;
+    if (from < pos && pos < to && decodeTokenText(m[0])) return { from, to };
+    if (from >= pos) break;
+  }
+  return null;
+}
+
+/**
+ * Vim の移動や編集はチップ（atomicRanges）を考えずに中身の文字列へ入り込むので、
+ * - カーソルがチップの内側に入ったら、動いた向きに合わせてチップの前か後ろへ出す
+ * - チップの一部だけを消す・置き換える変更は、チップ全体に広げる
+ * これでチップは1文字のように扱われる（`x` で丸ごと消え、`l` で飛び越える）
+ */
+const chipGuard = EditorState.transactionFilter.of((tr) => {
+  if (tr.docChanged) {
+    const doc = tr.startState.doc;
+    const specs: { from: number; to: number; insert: string }[] = [];
+    let widened = false;
+    tr.changes.iterChanges((fromA, toA, _fromB, _toB, inserted) => {
+      let from = fromA;
+      let to = toA;
+      if (to > from) {
+        const a = chipAround(doc, from);
+        if (a) from = a.from;
+        const b = chipAround(doc, to);
+        if (b) to = b.to;
+      }
+      if (from !== fromA || to !== toA) widened = true;
+      specs.push({ from, to, insert: inserted.toString() });
+    });
+    if (!widened) return tr;
+    // 広げた範囲どうしが重なったらまとめる
+    const merged: typeof specs = [];
+    for (const c of specs) {
+      const last = merged[merged.length - 1];
+      if (last && c.from <= last.to) {
+        last.to = Math.max(last.to, c.to);
+        last.insert += c.insert;
+      } else merged.push({ ...c });
+    }
+    const changes = tr.startState.changes(merged);
+    const head = changes.mapPos(merged[0].from) + merged[0].insert.length;
+    const userEvent = tr.annotation(Transaction.userEvent);
+    return {
+      changes,
+      selection: EditorSelection.cursor(head),
+      effects: tr.effects,
+      scrollIntoView: tr.scrollIntoView,
+      annotations: userEvent ? Transaction.userEvent.of(userEvent) : [],
+    };
+  }
+  if (!tr.selection) return tr;
+  const doc = tr.newDoc;
+  const prev = tr.startState.selection.main;
+  let moved = false;
+  const snap = (pos: number, old: number) => {
+    const c = chipAround(doc, pos);
+    if (!c) return pos;
+    moved = true;
+    return pos > old ? c.to : c.from;
+  };
+  const ranges = tr.selection.ranges.map((r) => EditorSelection.range(snap(r.anchor, prev.anchor), snap(r.head, prev.head)));
+  if (!moved) return tr;
+  return [tr, { selection: EditorSelection.create(ranges, tr.selection.mainIndex), sequential: true }];
+});
+
+/** Vim の状態。Vim を切っているときは null */
+function vimState(view: EditorView) {
+  const cm = getCM(view);
+  return cm?.state.vim ? cm : null;
+}
+
+/** Esc を Vim に渡すべきか（挿入・ビジュアルモード、入力途中のコマンド、`:` や `/` の入力欄） */
+function vimWantsEscape(view: EditorView): boolean {
+  const cm = vimState(view);
+  if (!cm) return false;
+  const v = cm.state.vim!;
+  const i = v.inputState;
+  return (
+    v.insertMode ||
+    v.visualMode ||
+    !!cm.state.dialog ||
+    i.keyBuffer.length > 0 ||
+    i.prefixRepeat.length > 0 ||
+    i.motionRepeat.length > 0 ||
+    i.operator !== null ||
+    i.registerName !== undefined
+  );
 }
 
 class AtPopup {
@@ -167,7 +298,14 @@ class AtPopup {
     else this.position();
   }
 
+  /** Vim のモードが変わったときなど、文書の変更なしに出し直す */
+  refresh() {
+    this.update({ docChanged: true, selectionSet: true, focusChanged: false, state: this.view.state, view: this.view } as ViewUpdate);
+  }
+
   compute(state: EditorState): AtQuery | null {
+    const cm = vimState(this.view);
+    if (cm && !cm.state.vim!.insertMode) return null;
     const sel = state.selection.main;
     if (!sel.empty) return null;
     const line = state.doc.lineAt(sel.head);
@@ -276,13 +414,14 @@ class AtPopup {
       ),
     );
     const list = h("div", { class: "at-list" });
+    const graph = graphRows(this.items);
     let section = "";
     this.items.forEach((it, i) => {
       if (it.section !== section) {
         section = it.section;
         list.append(h("div", { class: "at-section" }, section));
       }
-      list.append(this.renderItem(it, i));
+      list.append(this.renderItem(it, i, graph[i]));
     });
     if (!this.items.length) {
       const msg = this.loading ? "検索中…" : this.opts.syncing() ? "リポジトリを取得中です。しばらくお待ちください" : "候補がありません";
@@ -298,19 +437,25 @@ class AtPopup {
     this.position();
   }
 
-  renderItem(it: Candidate, i: number) {
+  renderItem(it: Candidate, i: number, graph?: GraphRow) {
     const mono = it.kind !== "fragment" || (it.pinned && it.detail !== null && it.section.includes("ピン留め"));
     const children: (Node | string)[] = [];
+    if (graph) children.push(graphSvg(graph));
     if (it.pinned) children.push(h("span", { class: "pin-icon", "aria-hidden": "true" }, pinSvg(12)));
     children.push(h("span", { class: "at-label" + (mono ? " mono" : "") }, highlight(it.label, it.labelHighlights)));
+    for (const r of it.commit?.refs ?? []) {
+      const tag = r.startsWith("tag: ");
+      children.push(h("span", { class: "ref-badge mono" + (tag ? " tag" : "") }, tag ? r.slice(5) : r));
+    }
     if (it.detail) children.push(h("span", { class: "at-detail" }, highlight(it.detail, it.detailHighlights)));
     else children.push(h("span", { class: "at-detail" }));
-    if (it.time) children.push(h("span", { class: "at-time" }, relativeTime(it.time * 1000)));
-    if (it.repo) children.push(h("span", { class: "repo-pill mono" }, it.repo));
+    if (it.time) children.push(timeEl(it.time * 1000, { class: "at-time" }));
+    // ツリー表示では見出しにリポジトリ名が出る
+    if (it.repo && !graph) children.push(h("span", { class: "repo-pill mono" }, it.repo));
     const row = h(
       "div",
       {
-        class: "at-item" + (i === this.selected ? " selected" : "") + ` k-${it.kind}`,
+        class: "at-item" + (i === this.selected ? " selected" : "") + ` k-${it.kind}` + (graph ? " graph-row" : ""),
         role: "option",
         "aria-selected": String(i === this.selected),
         onmousemove: () => {
@@ -360,20 +505,24 @@ class AtPopup {
   }
 }
 
-export function pinSvg(size = 16) {
-  const ns = "http://www.w3.org/2000/svg";
-  const svg = document.createElementNS(ns, "svg");
-  svg.setAttribute("width", String(size));
-  svg.setAttribute("height", String(size));
-  svg.setAttribute("viewBox", "0 0 24 24");
-  svg.setAttribute("fill", "none");
-  svg.setAttribute("stroke", "currentColor");
-  svg.setAttribute("stroke-width", "2");
-  svg.setAttribute("aria-hidden", "true");
-  const p = document.createElementNS(ns, "path");
-  p.setAttribute("d", "M12 17v5M5 17h14l-2-4V5H7v8z");
-  svg.append(p);
-  return svg;
+/** 同じ見出しで続くコミットの候補ごとに、ツリーのレーンを割り当てる */
+function graphRows(items: Candidate[]): (GraphRow | undefined)[] {
+  const out: (GraphRow | undefined)[] = new Array(items.length);
+  let start = 0;
+  while (start < items.length) {
+    if (!items[start].commit) {
+      start++;
+      continue;
+    }
+    let end = start;
+    while (end < items.length && items[end].commit && items[end].section === items[start].section) end++;
+    const rows = layoutGraph(items.slice(start, end).map((it) => it.commit!));
+    // SHA の位置がそろうよう、図の幅は見出しの中でいちばん広い行に合わせる
+    const width = Math.max(...rows.map((r) => r.width));
+    rows.forEach((r, k) => (out[start + k] = { ...r, width }));
+    start = end;
+  }
+  return out;
 }
 
 export interface DraftEditor {
@@ -384,6 +533,10 @@ export interface DraftEditor {
   focus(): void;
   popupOpen(): boolean;
   closePopup(): void;
+  setVim(on: boolean): void;
+  vimEnabled(): boolean;
+  /** Esc を Vim に渡すべきか */
+  vimWantsEscape(): boolean;
 }
 
 export function createEditor(parent: HTMLElement, opts: EditorOptions): DraftEditor {
@@ -400,12 +553,60 @@ export function createEditor(parent: HTMLElement, opts: EditorOptions): DraftEdi
       { key: "Shift-Enter", run: () => (popupRef?.open && popupRef.items.length ? (popupRef.accept(true), true) : false) },
       { key: "Tab", run: () => (popupRef?.open ? (popupRef.cycleKind(1), true) : false) },
       { key: "Shift-Tab", run: () => (popupRef?.open ? (popupRef.cycleKind(-1), true) : false) },
-      { key: "Escape", run: () => (popupRef?.open ? (popupRef.dismiss(), true) : false) },
+      // Vim の挿入モードでは、候補を閉じると同時にノーマルモードへ戻る
+      { key: "Escape", run: () => (popupRef?.open ? (popupRef.dismiss(), !vimOn) : false) },
     ]),
   );
-  const extensions = [
+  defineExCommands();
+  exTarget = opts;
+  let vimOn = false;
+  const vimSlot = new Compartment();
+  // Vim のモードを外に知らせる。vim() の ViewPlugin より後に作られるように並べる
+  // カーソルがチップの上にあるときは、Vim の四角いカーソル（中身の `@` を描く）の代わりにチップを枠で囲む
+  const vimWatch = ViewPlugin.define((view) => {
+    const cm = getCM(view);
+    const markChip = () =>
+      view.requestMeasure({
+        key: markChip,
+        read: () => {
+          const v = cm?.state.vim;
+          const head = view.state.selection.main.head;
+          if (!v || v.insertMode || !view.state.selection.main.empty) return null;
+          for (const el of view.contentDOM.querySelectorAll<HTMLElement>(".chip")) {
+            if (view.posAtDOM(el) === head) return el;
+          }
+          return null;
+        },
+        write: (el) => {
+          view.contentDOM.querySelector(".chip.vim-cursor")?.classList.remove("vim-cursor");
+          el?.classList.add("vim-cursor");
+          view.dom.classList.toggle("vim-on-chip", !!el);
+        },
+      });
+    const onMode = (e: { mode: string; subMode?: string }) => {
+      opts.onVimMode?.(vimModeOf(e));
+      popupRef?.refresh();
+      markChip();
+    };
+    cm?.on("vim-mode-change", onMode);
+    opts.onVimMode?.("normal");
+    markChip();
+    return {
+      update: (u: ViewUpdate) => {
+        if (u.docChanged || u.selectionSet || u.viewportChanged) markChip();
+      },
+      destroy: () => {
+        cm?.off("vim-mode-change", onMode);
+        view.dom.classList.remove("vim-on-chip");
+      },
+    };
+  });
+  const vimExt = () => (vimOn ? [vim(), drawSelection(), chipGuard, vimWatch] : []);
+  const extensions = () => [
     history(),
     popupKeys,
+    // Vim は他のキー割り当てより前に置く
+    vimSlot.of(vimExt()),
     keymap.of([...defaultKeymap.filter((b) => b.key !== "Mod-Enter"), ...historyKeymap]),
     EditorView.lineWrapping,
     placeholder("1行目がタイトルになります。@ で参照・断片、/ でスキルを挿入"),
@@ -417,12 +618,12 @@ export function createEditor(parent: HTMLElement, opts: EditorOptions): DraftEdi
     }),
     EditorView.contentAttributes.of({ "aria-label": "プロンプト本文" }),
   ];
-  const view = new EditorView({ parent, state: EditorState.create({ doc: "", extensions }) });
+  const view = new EditorView({ parent, state: EditorState.create({ doc: "", extensions: extensions() }) });
   return {
     view,
     setDoc(text) {
       popupRef?.close();
-      view.setState(EditorState.create({ doc: text, extensions, selection: { anchor: text.length } }));
+      view.setState(EditorState.create({ doc: text, extensions: extensions(), selection: { anchor: text.length } }));
     },
     getDoc: () => view.state.doc.toString(),
     getSelection() {
@@ -432,5 +633,14 @@ export function createEditor(parent: HTMLElement, opts: EditorOptions): DraftEdi
     focus: () => view.focus(),
     popupOpen: () => !!popupRef?.open,
     closePopup: () => popupRef?.dismiss(),
+    setVim(on) {
+      if (on === vimOn) return;
+      vimOn = on;
+      view.dispatch({ effects: vimSlot.reconfigure(vimExt()) });
+      if (!on) opts.onVimMode?.(null);
+      popupRef?.refresh();
+    },
+    vimEnabled: () => vimOn,
+    vimWantsEscape: () => vimWantsEscape(view),
   };
 }

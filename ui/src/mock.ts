@@ -1,7 +1,7 @@
 // ブラウザで UI を動かすための仮のバックエンド（Tauri の外でだけ使う）。
 // 補完の並べ方は Rust 側（drafter-core::complete）を簡略化したもの。
 
-import type { AppState, Backend, Candidate, Fragment, Kind, RepoStatus, Status, Workspace } from "./api";
+import type { AppState, Backend, Candidate, Fragment, ImportSummary, Kind, RepoStatus, Status, Workspace } from "./api";
 import { encodeToken, parseTokens, renderLabels } from "./tokens";
 
 const now = Date.now();
@@ -26,11 +26,18 @@ const branches = [
   { repo: "web", name: "main", time: sec(2 * DAY) },
   { repo: "infra", name: "main", time: sec(9 * DAY) },
 ];
-const commits = [
-  { repo: "api", sha: "a1b2c3d4e5f60718", subject: "リトライ回数を設定で変更可能に", time: sec(3 * DAY) },
-  { repo: "api", sha: "9f8e7d6c5b4a3921", subject: "決済APIのリトライ時に冪等キーを付与", time: sec(7 * DAY) },
-  { repo: "web", sha: "4c5d6e7f8a9b0c1d", subject: "fetch ラッパーにリトライを追加", time: sec(14 * DAY) },
-  { repo: "web", sha: "77aa88bb99cc00dd", subject: "ログイン画面のバリデーションを修正", time: sec(DAY) },
+// 各リポジトリの中では子が親より前（`git log --date-order` の順）
+const commits: { repo: string; sha: string; subject: string; time: number; parents: string[]; refs: string[] }[] = [
+  { repo: "api", sha: "e1f2a3b4c5d6e7f8", subject: "Merge branch 'fix/idempotency-key'", time: sec(2 * DAY), parents: ["a1b2c3d4e5f60718", "9f8e7d6c5b4a3921"], refs: ["main"] },
+  { repo: "api", sha: "a1b2c3d4e5f60718", subject: "リトライ回数を設定で変更可能に", time: sec(3 * DAY), parents: ["c0c1c2c3c4c5c6c7"], refs: [] },
+  { repo: "api", sha: "9f8e7d6c5b4a3921", subject: "決済APIのリトライ時に冪等キーを付与", time: sec(7 * DAY), parents: ["c0c1c2c3c4c5c6c7"], refs: ["fix/idempotency-key"] },
+  { repo: "api", sha: "c0c1c2c3c4c5c6c7", subject: "決済APIの雛形", time: sec(10 * DAY), parents: ["b0b1b2b3b4b5b6b7"], refs: ["tag: v0.1.0"] },
+  { repo: "api", sha: "b0b1b2b3b4b5b6b7", subject: "初期コミット", time: sec(12 * DAY), parents: [], refs: [] },
+  { repo: "web", sha: "77aa88bb99cc00dd", subject: "ログイン画面のバリデーションを修正", time: sec(DAY), parents: ["5e5f6a6b7c7d8e8f"], refs: ["feature/login"] },
+  { repo: "web", sha: "3b3c4d4e5f5a6b6c", subject: "CI を追加", time: sec(2 * DAY), parents: ["4c5d6e7f8a9b0c1d"], refs: ["main"] },
+  { repo: "web", sha: "5e5f6a6b7c7d8e8f", subject: "ログインフォームを追加", time: sec(4 * DAY), parents: ["4c5d6e7f8a9b0c1d"], refs: [] },
+  { repo: "web", sha: "4c5d6e7f8a9b0c1d", subject: "fetch ラッパーにリトライを追加", time: sec(14 * DAY), parents: ["d0d1d2d3d4d5d6d7"], refs: [] },
+  { repo: "web", sha: "d0d1d2d3d4d5d6d7", subject: "初期コミット", time: sec(20 * DAY), parents: [], refs: [] },
 ];
 const files = [
   ["web", "src/lib/auth.ts"],
@@ -144,8 +151,55 @@ function cand(c: Partial<Candidate> & Pick<Candidate, "kind" | "section" | "labe
     detailHighlights: [],
     fragmentId: null,
     pinned: false,
+    commit: null,
     ...c,
   };
+}
+
+const matchCommit = (q: string, c: (typeof commits)[number]) =>
+  /^[0-9a-f]{4,}$/i.test(q) && c.sha.startsWith(q.toLowerCase()) ? [] : terms(q, c.subject);
+
+/** `@c`：リポジトリごとに履歴の順で返し、親を「一致したコミットのうち最も近い祖先」に置き換える */
+function commitGraph(q: string): Candidate[] {
+  const out: Candidate[] = [];
+  for (const repo of ws.repos.map((r) => r.name)) {
+    const list = commits.filter((c) => c.repo === repo);
+    const bySha = new Map(list.map((c) => [c.sha, c]));
+    const matched = new Set(list.filter((c) => matchCommit(q, c)).map((c) => c.sha));
+    const parentsOf = (sha: string) => {
+      const res: string[] = [];
+      const seen = new Set<string>();
+      const queue = [...bySha.get(sha)!.parents];
+      while (queue.length) {
+        const p = queue.shift()!;
+        if (seen.has(p)) continue;
+        seen.add(p);
+        if (matched.has(p)) {
+          if (!res.includes(p)) res.push(p);
+        } else queue.push(...(bySha.get(p)?.parents ?? []));
+      }
+      return res;
+    };
+    for (const c of list) {
+      const hl = matchCommit(q, c);
+      if (!hl) continue;
+      const short = c.sha.slice(0, 7);
+      out.push(
+        cand({
+          kind: "commit",
+          section: (q ? "コミット（メッセージで一致）" : "コミット") + ` · ${repo}`,
+          label: short,
+          detail: c.subject,
+          detailHighlights: hl,
+          repo,
+          time: c.time,
+          insert: tok("c", repo, c.sha, short),
+          commit: { sha: c.sha, parents: parentsOf(c.sha), refs: c.refs },
+        }),
+      );
+    }
+  }
+  return out;
 }
 
 function search(kind: Kind, q: string, limit: number): Candidate[] {
@@ -163,7 +217,7 @@ function search(kind: Kind, q: string, limit: number): Candidate[] {
   } else if (kind === "commit") {
     out = commits.flatMap((c) => {
       const short = c.sha.slice(0, 7);
-      const hl = /^[0-9a-f]{4,}$/i.test(q) && c.sha.startsWith(q.toLowerCase()) ? [] : terms(q, c.subject);
+      const hl = matchCommit(q, c);
       if (!hl) return [];
       return [cand({ kind, section: q ? "コミット（メッセージで一致）" : "コミット", label: short, detail: c.subject, detailHighlights: hl, repo: c.repo, time: c.time, insert: tok("c", c.repo, c.sha, short) })];
     });
@@ -221,8 +275,12 @@ export function mockBackend(): Backend {
     target: { handle: 1, title: "auth.ts - web - Cursor", app: "Cursor", displayName: "Cursor" },
     repoStatus: status(),
   });
-  const w = window as unknown as { __mockSent: { text: string; keep: boolean }[] };
+  const w = window as unknown as { __mockSent: { text: string; keep: boolean }[]; __mockHidden: number; __mockFiles: Record<string, string> };
   w.__mockSent = [];
+  w.__mockHidden = 0;
+  // 書き出したファイル（パス → 中身）。E2E から読み書きする
+  w.__mockFiles = {};
+  let lastExport: string | null = null;
   const api: Backend = {
     async getState() {
       return state();
@@ -245,6 +303,37 @@ export function mockBackend(): Backend {
     },
     async pickCodeWorkspace() {
       return null;
+    },
+    async pickExportPath(defaultName) {
+      return defaultName;
+    },
+    async pickImportPath() {
+      return lastExport ?? Object.keys(w.__mockFiles)[0] ?? null;
+    },
+    async exportData(path) {
+      const strip = ({ displayTitle: _d, ...f }: Fragment) => f;
+      const data = { format: "prompt-drafter-export", version: 1, exportedAt: Date.now(), workspaces, fragments: fragments.map(strip), sends: [] };
+      w.__mockFiles[path] = JSON.stringify(data, null, 2);
+      lastExport = path;
+      return fragments.length;
+    },
+    async importData(path) {
+      const text = w.__mockFiles[path];
+      if (text === undefined) throw new Error(`${path} を読めませんでした`);
+      const data = JSON.parse(text);
+      if (data.format !== "prompt-drafter-export") throw new Error("プロンプト下書きツールの書き出しファイルではありません");
+      const sum: ImportSummary = { workspacesAdded: 0, workspacesSkipped: 0, fragmentsAdded: 0, fragmentsUpdated: 0, fragmentsSkipped: 0, sendsAdded: 0 };
+      for (const x of (data.workspaces ?? []) as Workspace[]) {
+        if (workspaces.some((y) => y.id === x.id)) sum.workspacesSkipped++;
+        else (workspaces.push(x), sum.workspacesAdded++);
+      }
+      for (const x of (data.fragments ?? []) as Fragment[]) {
+        const local = fragments.find((y) => y.id === x.id);
+        if (!local) (fragments.push(withTitles(x)), sum.fragmentsAdded++);
+        else if (x.updatedAt > local.updatedAt) (fragments = fragments.map((y) => (y.id === x.id ? withTitles(x) : y)), sum.fragmentsUpdated++);
+        else sum.fragmentsSkipped++;
+      }
+      return sum;
     },
     async listFragments(id) {
       return fragments.filter((f) => f.workspaceId === id).sort((a, b) => Number(b.pinned) - Number(a.pinned) || b.updatedAt - a.updatedAt);
@@ -285,7 +374,8 @@ export function mockBackend(): Backend {
           out.push(cand({ kind: "fragment", section: "断片（ピン留め）", label: single ? toks[0].token.label : f.displayTitle, detail: single ? f.displayTitle : null, repo: single ? toks[0].token.repo : null, insert: f.body, fragmentId: f.id, pinned: true }));
         }
       }
-      if (kind) out.push(...search(kind, q, 12));
+      if (kind === "commit") out.push(...commitGraph(q));
+      else if (kind) out.push(...search(kind, q, 12));
       else for (const k of ["branch", "commit", "file", "skill", "fragment"] as Kind[]) out.push(...search(k, q, 3));
       return out;
     },
@@ -305,8 +395,22 @@ export function mockBackend(): Backend {
       return history;
     },
     async refreshRepos() {},
-    async hideWindow() {},
+    async hideWindow() {
+      w.__mockHidden++;
+    },
     async setExpanded() {},
+    async getUiSetting(key) {
+      try {
+        return localStorage.getItem(`drafter.ui.${key}`);
+      } catch {
+        return null;
+      }
+    },
+    async setUiSetting(key, value) {
+      try {
+        localStorage.setItem(`drafter.ui.${key}`, value);
+      } catch {}
+    },
     onSummoned() {},
     onIndexUpdated() {},
   };

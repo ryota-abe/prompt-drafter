@@ -17,7 +17,7 @@ pub enum Status {
 }
 
 impl Status {
-    fn as_str(self) -> &'static str {
+    pub(crate) fn as_str(self) -> &'static str {
         match self {
             Status::Active => "active",
             Status::Archived => "archived",
@@ -59,7 +59,7 @@ pub struct SendRecord {
 }
 
 pub struct Store {
-    conn: Connection,
+    pub(crate) conn: Connection,
 }
 
 const SCHEMA: &str = r#"
@@ -105,9 +105,9 @@ CREATE TABLE IF NOT EXISTS kv (
 );
 "#;
 
-const FRAGMENT_COLS: &str = "id, workspace_id, body, status, pinned, created_at, updated_at, last_used_at, last_sent_at, last_sent_to";
+pub(crate) const FRAGMENT_COLS: &str = "id, workspace_id, body, status, pinned, created_at, updated_at, last_used_at, last_sent_at, last_sent_to";
 
-fn row_to_fragment(r: &Row) -> rusqlite::Result<Fragment> {
+pub(crate) fn row_to_fragment(r: &Row) -> rusqlite::Result<Fragment> {
     Ok(Fragment {
         id: r.get(0)?,
         workspace_id: r.get(1)?,

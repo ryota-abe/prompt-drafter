@@ -43,6 +43,16 @@ export interface Candidate {
   detailHighlights: [number, number][];
   fragmentId: string | null;
   pinned: boolean;
+  /** `@c` のツリー表示用（種類をコミットに絞ったときだけ） */
+  commit: CommitNode | null;
+}
+
+export interface CommitNode {
+  sha: string;
+  /** 同じ見出しの中で線をつなぐ親（絞り込み時は一致したコミットのうち最も近い祖先） */
+  parents: string[];
+  /** ブランチ・タグ */
+  refs: string[];
 }
 
 export interface TargetWindow {
@@ -67,6 +77,16 @@ export interface AppState {
   repoStatus: RepoStatus[];
 }
 
+/** データの読み込みの結果（件数） */
+export interface ImportSummary {
+  workspacesAdded: number;
+  workspacesSkipped: number;
+  fragmentsAdded: number;
+  fragmentsUpdated: number;
+  fragmentsSkipped: number;
+  sendsAdded: number;
+}
+
 export interface Backend {
   getState(): Promise<AppState>;
   setCurrentWorkspace(id: string): Promise<void>;
@@ -74,6 +94,15 @@ export interface Backend {
   deleteWorkspace(id: string): Promise<void>;
   importCodeWorkspace(path: string): Promise<Workspace>;
   pickCodeWorkspace(): Promise<string | null>;
+
+  /** 書き出し先を選ぶ。キャンセルなら null */
+  pickExportPath(defaultName: string): Promise<string | null>;
+  /** 読み込むファイルを選ぶ。キャンセルなら null */
+  pickImportPath(): Promise<string | null>;
+  /** すべてのデータを書き出し、書き出した断片の数を返す */
+  exportData(path: string): Promise<number>;
+  /** 書き出したファイルを読み込んで統合する */
+  importData(path: string): Promise<ImportSummary>;
 
   listFragments(workspaceId: string): Promise<Fragment[]>;
   createFragment(workspaceId: string, body: string): Promise<Fragment>;
@@ -93,6 +122,9 @@ export interface Backend {
   refreshRepos(): Promise<void>;
   hideWindow(): Promise<void>;
   setExpanded(expanded: boolean): Promise<void>;
+  /** 画面の設定（Vim モードなど）。設定 DB に保存する */
+  getUiSetting(key: string): Promise<string | null>;
+  setUiSetting(key: string, value: string): Promise<void>;
 
   /** バックエンドからの通知 */
   onSummoned(cb: (s: AppState) => void): void;
@@ -116,6 +148,17 @@ async function tauriBackend(): Promise<Backend> {
       const r = await open({ filters: [{ name: "Code Workspace", extensions: ["code-workspace"] }] });
       return typeof r === "string" ? r : null;
     },
+    async pickExportPath(defaultName) {
+      const { save } = await import("@tauri-apps/plugin-dialog");
+      return (await save({ defaultPath: defaultName, filters: [{ name: "JSON", extensions: ["json"] }] })) ?? null;
+    },
+    async pickImportPath() {
+      const { open } = await import("@tauri-apps/plugin-dialog");
+      const r = await open({ filters: [{ name: "JSON", extensions: ["json"] }] });
+      return typeof r === "string" ? r : null;
+    },
+    exportData: (path) => invoke("export_data", { path }),
+    importData: (path) => invoke("import_data", { path }),
     listFragments: (workspaceId) => invoke("list_fragments", { workspaceId }),
     createFragment: (workspaceId, body) => invoke("create_fragment", { workspaceId, body }),
     updateBody: (id, body) => invoke("update_body", { id, body }),
@@ -134,6 +177,8 @@ async function tauriBackend(): Promise<Backend> {
       const w = getCurrentWindow();
       await w.setSize(expanded ? new LogicalSize(1100, 720) : new LogicalSize(640, 420));
     },
+    getUiSetting: (key) => invoke("get_ui_setting", { key }),
+    setUiSetting: (key, value) => invoke("set_ui_setting", { key, value }),
     onSummoned(cb) {
       listen<AppState>("summoned", (e) => cb(e.payload));
     },
