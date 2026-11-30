@@ -25,10 +25,11 @@ AI に送る前のプロンプトを、Git の参照（ブランチ、コミッ�
    | `@b`  | ブランチ | 名前。最終コミットの新しい順                 |
    | `@c`  | コミット | メッセージで検索（`@c リトライ`）し、短い SHA を挿入。SHA の前方一致も可 |
    | `@f`  | ファイル | パスの曖昧検索。同名ファイルがあるときだけ区別できる最小限のパスを付ける |
-   | `@s`  | スキル   | `.claude/skills/`、`.cursor/rules/`、`~/.claude/skills/` などのスキル名 |
+   | `@s`、`/` | スキル | Claude Code・Cursor のスキルとスラッシュコマンド（`.claude/skills/`、`.claude/commands/`、`.cursor/skills/`、`.cursor/commands/` と `~` の下の同じ場所）。`/名前` を挿入 |
    | `@n`  | 断片     | タイトルと本文。挿入すると中身をコピー       |
    | `@…`  | すべて   | 種類を問わず検索                             |
 
+   `/` は行頭か空白の直後で打ったときだけ候補を出し、該当するスキルがなければ何も出さない。
    ピン留めした断片と最近使ったものを上位に出す。`Tab` で種類を切り替え、`Shift+Enter` で挿入と同時に断片としても保存する。
 
 ### キー操作
@@ -67,7 +68,7 @@ crates/drafter-core   OS にも UI にも依存しない中核（Linux でテス
   store.rs            断片・ワークスペース・送信履歴（SQLite）
   workspace.rs        ワークスペース、.code-workspace の取り込み、ウィンドウタイトルからの判定
   git.rs              blob なしベアクローン、fetch、索引（ブランチ／コミット／ファイル）
-  skills.rs           スキルの走査
+  skills.rs           スキルとスラッシュコマンドの走査
   complete.rs         @ 補完の検索と並べ方
   title.rs            本文の1行目からタイトルを作る
 crates/drafter-os     OS 連携のトレイト（Platform）と実装

@@ -1,8 +1,9 @@
-//! スキルの走査。
+//! スキルとスラッシュコマンドの走査。どちらも `/名前` で呼ぶので、区別せずスキルとして扱う。
 //!
 //! - リポジトリ内：`.claude/skills/<名前>/SKILL.md`、`.cursor/skills/<名前>/SKILL.md`、
-//!   `.cursor/rules/<名前>.mdc`（blob なしクローンのツリーから見つける）
-//! - ローカル：`~/.claude/skills/` とワークスペースの追加スキルディレクトリ
+//!   `.claude/commands/<名前>.md`、`.cursor/commands/<名前>.md`（blob なしクローンのツリーから見つける）
+//! - ローカル：`~/.claude/skills/`、`~/.claude/commands/`、`~/.cursor/skills/`、`~/.cursor/commands/`
+//!   とワークスペースの追加スキルディレクトリ
 
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
@@ -29,8 +30,11 @@ pub fn skills_from_tree(repo: &str, files: &[String]) -> Vec<Skill> {
                 Some((name, "SKILL.md")) => name,
                 _ => continue,
             }
-        } else if let Some(rest) = f.strip_prefix(".cursor/rules/") {
-            match rest.strip_suffix(".mdc") {
+        } else if let Some(rest) = f
+            .strip_prefix(".claude/commands/")
+            .or_else(|| f.strip_prefix(".cursor/commands/"))
+        {
+            match rest.strip_suffix(".md") {
                 Some(name) if !name.contains('/') => name,
                 _ => continue,
             }
@@ -50,16 +54,18 @@ pub fn skills_from_tree(repo: &str, files: &[String]) -> Vec<Skill> {
     out
 }
 
-/// 既定で読むローカルのスキルディレクトリ。
+/// 既定で読むローカルのスキル・コマンドのディレクトリ。
 pub fn default_skill_dirs() -> Vec<PathBuf> {
     let home = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME"));
-    match home {
-        Some(h) => vec![Path::new(&h).join(".claude").join("skills")],
-        None => vec![],
-    }
+    let Some(h) = home else { return vec![] };
+    let h = Path::new(&h);
+    [".claude", ".cursor"]
+        .iter()
+        .flat_map(|tool| ["skills", "commands"].map(|sub| h.join(tool).join(sub)))
+        .collect()
 }
 
-/// ディレクトリ直下の `<名前>/SKILL.md` と `<名前>.md` / `<名前>.mdc` をスキルとして読む。
+/// ディレクトリ直下の `<名前>/SKILL.md`（スキル）と `<名前>.md`（コマンド）を読む。
 pub fn scan_skill_dir(dir: &Path) -> Vec<Skill> {
     let Ok(rd) = std::fs::read_dir(dir) else { return vec![] };
     let mut out = vec![];
@@ -73,7 +79,7 @@ pub fn scan_skill_dir(dir: &Path) -> Vec<Skill> {
             (entry.file_name().to_string_lossy().into_owned(), f)
         } else {
             match path.extension().and_then(|e| e.to_str()) {
-                Some("md") | Some("mdc") => (
+                Some("md") => (
                     path.file_stem().unwrap_or_default().to_string_lossy().into_owned(),
                     path.clone(),
                 ),
@@ -119,15 +125,19 @@ mod tests {
         let files: Vec<String> = [
             ".claude/skills/review/SKILL.md",
             ".claude/skills/review/notes.md",
+            ".claude/commands/commit.md",
+            ".claude/commands/sub/x.md",
+            ".cursor/skills/refactor/SKILL.md",
+            ".cursor/commands/plan.md",
+            ".cursor/commands/notes.txt",
             ".cursor/rules/style.mdc",
-            ".cursor/rules/sub/x.mdc",
             "src/SKILL.md",
         ]
         .iter()
         .map(|s| s.to_string())
         .collect();
         let names: Vec<_> = skills_from_tree("api", &files).into_iter().map(|s| s.name).collect();
-        assert_eq!(names, vec!["review", "style"]);
+        assert_eq!(names, vec!["review", "commit", "refactor", "plan"]);
     }
 
     #[test]
@@ -141,6 +151,7 @@ mod tests {
         .unwrap();
         std::fs::write(tmp.path().join("lint.md"), "no frontmatter").unwrap();
         std::fs::write(tmp.path().join("ignore.txt"), "").unwrap();
+        std::fs::write(tmp.path().join("rule.mdc"), "").unwrap();
         let skills = scan_skill_dir(tmp.path());
         assert_eq!(skills.len(), 2);
         assert_eq!(skills[0].name, "deploy-staging");

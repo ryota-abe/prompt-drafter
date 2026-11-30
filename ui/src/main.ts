@@ -771,7 +771,7 @@ function shell() {
         <label>リポジトリ<span class="hint">1行に1つ。ローカルのパスか URL。「名前 = パス」で表示名を変えられます</span>
           <textarea id="ws-repos" rows="5" spellcheck="false" placeholder="C:\\src\\api&#10;https://github.com/acme/web.git"></textarea></label>
         <ul id="ws-status" class="ws-status"></ul>
-        <label>追加のスキルディレクトリ<span class="hint">~/.claude/skills は常に読みます</span>
+        <label>追加のスキルディレクトリ<span class="hint">~/.claude と ~/.cursor の skills・commands は常に読みます</span>
           <textarea id="ws-skills" rows="2" spellcheck="false"></textarea></label>
         <div class="dialog-actions">
           <button id="ws-import" type="button">.code-workspace から取り込む</button>

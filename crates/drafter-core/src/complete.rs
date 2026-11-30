@@ -5,7 +5,7 @@
 //! | `@b`     | ブランチ | 名前。最終コミットの新しい順               |
 //! | `@c`     | コミット | コミットメッセージで検索し、短い SHA を挿入 |
 //! | `@f`     | ファイル | ファイル名・パスの曖昧検索                 |
-//! | `@s`     | スキル   | スキル名                                   |
+//! | `@s`, `/` | スキル  | スキル・スラッシュコマンドの名前。`/名前` を挿入 |
 //! | `@n`     | 断片     | タイトルと本文。挿入すると中身をコピー     |
 //!
 //! ピン留めした断片と、最近使ったものを上位に並べる。
@@ -309,8 +309,12 @@ fn search_kind(ctx: &CompleteContext, kind: Kind, query: &str, recent: &HashMap<
                 if !seen.insert((s.repo.clone(), s.name.clone())) {
                     continue;
                 }
-                let Some((score, pos)) = fuzzy_match(q, &s.name) else { continue };
-                let tok = RefToken::new(RefKind::Skill, &s.repo, &s.name, &s.name);
+                // `@s /rev` のように先頭に `/` を付けて探してもよい
+                let Some((score, pos)) = fuzzy_match(q.trim_start_matches('/'), &s.name) else { continue };
+                // スラッシュを付けて送る：Claude Code・Cursor で呼び出す書き方そのまま
+                let label = format!("/{}", s.name);
+                let tok = RefToken::new(RefKind::Skill, &s.repo, &s.name, &label);
+                let pos: Vec<usize> = pos.iter().map(|p| p + 1).collect();
                 out.push(Scored {
                     recent: recent_of(RefKind::Skill, &s.repo, &s.name),
                     tier: 0,
@@ -319,7 +323,7 @@ fn search_kind(ctx: &CompleteContext, kind: Kind, query: &str, recent: &HashMap<
                     cand: Candidate {
                         kind,
                         section: kind.section().into(),
-                        label: s.name.clone(),
+                        label,
                         detail: s.description.clone().or_else(|| Some(s.path.clone())),
                         repo: (!s.repo.is_empty()).then(|| s.repo.clone()),
                         time: None,
@@ -552,5 +556,19 @@ mod tests {
         let r = complete(&ctx(&idx, &[], &[]), None, "re", 10);
         let kinds: std::collections::HashSet<_> = r.iter().map(|c| c.kind).collect();
         assert!(kinds.contains(&Kind::File) && kinds.contains(&Kind::Skill), "{kinds:?}");
+    }
+
+    #[test]
+    fn skills_are_inserted_with_slash() {
+        let idx = index();
+        for q in ["rev", "/rev"] {
+            let r = complete(&ctx(&idx, &[], &[]), Some(Kind::Skill), q, 10);
+            assert_eq!(r.len(), 1, "{q}");
+            assert_eq!(r[0].label, "/review");
+            assert_eq!(r[0].label_highlights, vec![[1, 4]]);
+            let tok = parse_tokens(&r[0].insert).remove(0).1;
+            assert_eq!((tok.value.as_str(), tok.label.as_str()), ("review", "/review"));
+            assert_eq!(render_for_send(&r[0].insert, &RenderMode::Labels), "/review");
+        }
     }
 }
