@@ -1,7 +1,7 @@
 import "./style.css";
 import { type AppState, type Backend, type Fragment, type RepoStatus, type Workspace, createBackend, inTauri } from "./api";
 import { type DraftEditor, createEditor } from "./editor";
-import { archiveSvg, fullTime, h, pinSvg, timeEl, unarchiveSvg } from "./dom";
+import { archiveSvg, fullTime, h, pinSvg, revealWithMargin, timeEl, unarchiveSvg } from "./dom";
 import {
   DEFAULT_EDITOR_FONT_SIZE,
   DEFAULT_EDITOR_LINE_HEIGHT,
@@ -624,7 +624,7 @@ function renderSwitcher() {
     );
   });
   if (!switcher.items.length) list.append(h("div", { class: "at-empty" }, "一致する断片はありません"));
-  list.querySelector(".selected")?.scrollIntoView({ block: "nearest" });
+  revealWithMargin(list.querySelector(".selected"));
 }
 
 async function openSwitchItem() {

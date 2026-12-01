@@ -506,6 +506,50 @@ await test("表示設定でゴーストテキストを切れる", async (page) =
   await page.evaluate(() => localStorage.clear());
 });
 
+await test("上下キーで端に着く前にスクロールし、カーソルの前後の行が見える", async (page) => {
+  await page.click(".cm-content");
+  await page.keyboard.press("Control+a");
+  await page.keyboard.press("Delete");
+  await page.keyboard.type(Array.from({ length: 60 }, (_, i) => `行${i + 1}`).join("\n"));
+  await page.keyboard.press("Control+Home");
+  const gap = () =>
+    page.evaluate(() => {
+      const scroller = document.querySelector(".cm-scroller").getBoundingClientRect();
+      const cursor = getSelection().getRangeAt(0).getClientRects()[0] ?? getSelection().focusNode.parentElement.getBoundingClientRect();
+      return { below: scroller.bottom - cursor.bottom, above: cursor.top - scroller.top };
+    });
+  const line = await page.evaluate(() => document.querySelector(".cm-line").getBoundingClientRect().height);
+  for (let i = 0; i < 30; i++) await page.keyboard.press("ArrowDown");
+  await page.waitForTimeout(50);
+  assert.ok((await gap()).below >= line * 1.5, `下に ${line * 2}px ほど残す: ${JSON.stringify(await gap())}`);
+  for (let i = 0; i < 10; i++) await page.keyboard.press("ArrowUp");
+  await page.waitForTimeout(50);
+  assert.ok((await gap()).above >= line * 1.5, `上に ${line * 2}px ほど残す: ${JSON.stringify(await gap())}`);
+});
+
+await test("一覧の上下キーでも端に着く前にスクロールする", async (page) => {
+  await page.click(".cm-content");
+  await page.keyboard.press("Control+End");
+  await page.keyboard.type("@f ");
+  await page.waitForSelector(".at-item");
+  const n = await page.locator(".at-popup .at-item").count();
+  const state = () =>
+    page.evaluate(() => {
+      const list = document.querySelector(".at-popup .at-list");
+      const sel = document.querySelector(".at-popup .at-item.selected");
+      const l = list.getBoundingClientRect();
+      const r = sel.getBoundingClientRect();
+      return { scrollable: list.scrollHeight > list.clientHeight, below: l.top + list.clientTop + list.clientHeight - r.bottom, above: r.top - l.top, h: r.height };
+    });
+  const s0 = await state();
+  if (!s0.scrollable) throw new Error(`候補 ${n} 件では一覧がスクロールしない`);
+  for (let i = 0; i < n - 3; i++) {
+    await page.keyboard.press("ArrowDown");
+    const s = await state();
+    assert.ok(s.below >= s.h - 1, `下の候補が見える (${i}): ${JSON.stringify(s)}`);
+  }
+});
+
 await browser.close();
 await server.close();
 console.log(failed ? `\n${failed} 件失敗` : "\nすべて成功");
