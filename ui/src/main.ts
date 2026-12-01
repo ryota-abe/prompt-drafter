@@ -1,9 +1,10 @@
 import "./style.css";
 import { type AppState, type Backend, type Fragment, type RepoStatus, type Workspace, createBackend, inTauri } from "./api";
-import { type DraftEditor, type VimMode, createEditor } from "./editor";
+import { type DraftEditor, createEditor } from "./editor";
 import { archiveSvg, fullTime, h, pinSvg, timeEl, unarchiveSvg } from "./dom";
 import { DEFAULT_EDITOR_FONT_SIZE, type DisplaySettings, EDITOR_FONTS, EDITOR_FONT_SIZES, applyDisplay, normalizeDisplay, normalizeEditorFontSize } from "./fonts";
 import { parseTokens, renderLabels } from "./tokens";
+import { MAX_CLIP, SuggestIndex } from "./suggest";
 
 // ---- 状態 -------------------------------------------------------------------
 
@@ -16,8 +17,6 @@ interface UiState {
   expanded: boolean;
   sendMenuOpen: boolean;
   wsMenuOpen: boolean;
-  /** Vim のモード。Vim を切っているときは null */
-  vimMode: VimMode | null;
 }
 
 let backend: Backend;
@@ -31,7 +30,6 @@ const ui: UiState = {
   expanded: false,
   sendMenuOpen: false,
   wsMenuOpen: false,
-  vimMode: null,
 };
 
 const $ = <T extends HTMLElement>(sel: string) => document.querySelector(sel) as T;
@@ -39,6 +37,62 @@ const current = () => ui.fragments.find((f) => f.id === ui.currentId) ?? null;
 const currentWs = () => ui.app.workspaces.find((w) => w.id === ui.app.currentWorkspaceId) ?? null;
 const syncing = () => ui.app.repoStatus.some((r) => r.state === "pending" || r.state === "syncing");
 const dialogOpen = () => document.querySelector("dialog[open]") !== null;
+
+// ---- 過去の入力からの補完 -------------------------------------------------------
+
+// 画面の設定のキー
+const GHOST_SETTING = "suggest_ghost";
+const EXCLUDES_SETTING = "suggest_excludes";
+/** クリップボード履歴から読む件数（Windows の履歴の上限） */
+const CLIP_LIMIT = 25;
+
+const suggest = new SuggestIndex();
+let clips: string[] = [];
+let ghostOn = true;
+
+/** 補完の出所を今の断片とクリップボード履歴に合わせる（本文が変わったものだけ作り直す） */
+function syncSuggest() {
+  const keys = new Set<string>();
+  for (const f of ui.fragments) {
+    // 今編集している断片は、エディタが打ちかけの行を除いて渡す
+    if (f.id === ui.currentId) continue;
+    const key = `f:${f.id}`;
+    keys.add(key);
+    suggest.setSource(key, f.body, { time: f.updatedAt, pinned: f.pinned });
+  }
+  const now = Date.now();
+  clips.forEach((c, i) => {
+    const key = `c:${c}`;
+    if (c.length > MAX_CLIP || keys.has(key)) return;
+    keys.add(key);
+    suggest.setSource(key, c, { time: now - i * 1000, pinned: false });
+  });
+  suggest.retain(keys);
+}
+
+async function loadClips() {
+  clips = (await backend.clipboardHistory(CLIP_LIMIT).catch(() => null)) ?? [];
+  syncSuggest();
+  editor.refreshGhost();
+}
+
+async function loadSuggestSettings() {
+  const get = (key: string) => backend.getUiSetting(key).catch(() => null);
+  const [ghost, excludes] = await Promise.all([get(GHOST_SETTING), get(EXCLUDES_SETTING)]);
+  ghostOn = ghost !== "off";
+  try {
+    const list = JSON.parse(excludes ?? "[]");
+    if (Array.isArray(list)) for (const e of list) if (typeof e === "string") suggest.excludes.add(e);
+  } catch {}
+}
+
+async function excludeSuggestion(text: string) {
+  suggest.excludes.add(text);
+  editor.refreshGhost();
+  if (await guard(backend.setUiSetting(EXCLUDES_SETTING, JSON.stringify([...suggest.excludes])).then(() => true))) {
+    toast("候補から除外しました");
+  }
+}
 
 function upsert(f: Fragment) {
   const i = ui.fragments.findIndex((x) => x.id === f.id);
@@ -410,37 +464,10 @@ function renderSend() {
   const disabled = !current();
   main.disabled = disabled;
   $<HTMLButtonElement>("#send-more").disabled = disabled;
-  renderVimToggle();
-}
-
-// ---- Vim --------------------------------------------------------------------
-
-const VIM_SETTING = "vim";
-const VIM_MODE_LABELS: Record<VimMode, string> = {
-  normal: "NORMAL",
-  insert: "INSERT",
-  visual: "VISUAL",
-  "visual-line": "V-LINE",
-  "visual-block": "V-BLOCK",
-  replace: "REPLACE",
-};
-
-function renderVimToggle() {
-  const b = $<HTMLButtonElement>("#vim-toggle");
-  const m = ui.vimMode;
-  b.textContent = m ? VIM_MODE_LABELS[m] : "Vim";
-  b.className = "vim-toggle" + (m ? ` on mode-${m.startsWith("visual") ? "visual" : m}` : "");
-  b.setAttribute("aria-pressed", String(m !== null));
-  b.title = m ? "Vim のキー操作：オン（クリックで切る）" : "Vim のキー操作：オフ（クリックで使う）";
-}
-
-async function setVim(on: boolean, save = true) {
-  editor.setVim(on);
-  renderVimToggle();
-  if (save) await guard(backend.setUiSetting(VIM_SETTING, on ? "on" : "off"));
 }
 
 function render() {
+  syncSuggest();
   renderHeader();
   renderNav();
   renderBanner();
@@ -474,7 +501,7 @@ async function openSwitcher() {
   switcher.query = "";
   switcher.selected = 0;
   switcher.filter = ui.filter;
-  switcher.clips = (await guard(backend.clipboardHistory())) ?? [];
+  switcher.clips = (await guard(backend.clipboardHistory(10))) ?? [];
   renderSwitcher();
   $<HTMLInputElement>("#switch-input").focus();
 }
@@ -763,6 +790,7 @@ function openDisplay() {
     ...EDITOR_FONT_SIZES.map((n) => h("option", { value: String(n) }, n === DEFAULT_EDITOR_FONT_SIZE ? `${n}（既定）` : String(n))),
   );
   size.value = String(display.editorFontSize ?? DEFAULT_EDITOR_FONT_SIZE);
+  $<HTMLInputElement>("#ghost-on").checked = ghostOn;
   setDisplay(display);
   displaySaved = false;
   $<HTMLDialogElement>("#display").showModal();
@@ -772,14 +800,17 @@ function openDisplay() {
 async function saveDisplay(e: Event) {
   e.preventDefault();
   const d = displayFromForm();
+  const ghost = $<HTMLInputElement>("#ghost-on").checked;
   const saved = await guard(
     Promise.all([
       backend.setUiSetting(FONT_SETTING, d.editorFont ?? ""),
       backend.setUiSetting(FONT_SIZE_SETTING, d.editorFontSize ? String(d.editorFontSize) : ""),
+      backend.setUiSetting(GHOST_SETTING, ghost ? "on" : "off"),
     ]).then(() => true),
   );
   if (!saved) return;
   display = d;
+  ghostOn = ghost;
   displaySaved = true;
   $<HTMLDialogElement>("#display").close();
 }
@@ -794,6 +825,7 @@ async function loadDisplay(): Promise<DisplaySettings> {
 function onDisplayClosed() {
   if (!displaySaved) setDisplay(display);
   editor.focus();
+  editor.refreshGhost();
 }
 
 // ---- データの書き出しと読み込み ---------------------------------------------------
@@ -843,7 +875,7 @@ function onKey(e: KeyboardEvent) {
   if (dialogOpen()) return;
   const ctrl = e.ctrlKey || e.metaKey;
   const key = e.key.toLowerCase();
-  // アプリの操作はエディタ（Vim の Ctrl+B や Ctrl+N など）より優先する
+  // アプリの操作はエディタのキー割り当てより優先する
   const handled = () => {
     e.preventDefault();
     e.stopPropagation();
@@ -866,8 +898,6 @@ function onKey(e: KeyboardEvent) {
     selectionToFragment();
   } else if (e.key === "Escape") {
     if (editor.popupOpen()) return;
-    // Vim の挿入・ビジュアルモードや `:` の入力中は、Esc で小窓を隠さず Vim に渡す
-    if (editor.view.dom.contains(document.activeElement) && editor.vimWantsEscape()) return;
     if (ui.wsMenuOpen || ui.sendMenuOpen) {
       ui.wsMenuOpen = ui.sendMenuOpen = false;
       render();
@@ -903,7 +933,6 @@ function shell() {
         <div id="banner" class="banner" hidden></div>
         <div id="editor"></div>
         <div class="pane-float">
-          <button id="vim-toggle" class="vim-toggle" type="button">Vim</button>
           <span class="send-wrap">
             <button id="send-main" class="send-main" type="button"></button>
             <button id="send-more" class="send-more" type="button" aria-label="送信オプション" aria-haspopup="menu">▾</button>
@@ -955,6 +984,8 @@ function shell() {
         </div>
         <div id="font-preview" class="font-preview" aria-hidden="true">プロンプトの1行目がタイトルになります
 @ で参照を挿入 · auth.ts 0O 1lI</div>
+        <label class="check"><span><input id="ghost-on" type="checkbox" /> 入力中に、過去の入力から続きを薄く表示する</span>
+          <span class="hint">断片の本文とクリップボード履歴から探します。Tab で確定、Ctrl+→ で 1 語ずつ確定。一覧は Ctrl+Space（または Ctrl+J）</span></label>
         <div class="dialog-actions">
           <span class="spacer"></span>
           <button id="display-cancel" type="button">キャンセル</button>
@@ -989,10 +1020,6 @@ function wire() {
   $("#send-more").onclick = () => {
     ui.sendMenuOpen = !ui.sendMenuOpen;
     renderSend();
-  };
-  $("#vim-toggle").onclick = () => {
-    setVim(!editor.vimEnabled());
-    editor.focus();
   };
   $("#send-archive").onclick = () => send(false);
   $("#send-keep").onclick = () => send(true);
@@ -1029,6 +1056,7 @@ function wire() {
 async function onSummoned(s: AppState) {
   const wsChanged = s.currentWorkspaceId !== ui.app.currentWorkspaceId;
   ui.app = s;
+  loadClips();
   if (switcher.open) closeSwitcher(false);
   if (dialogOpen()) return render();
   if (wsChanged) await loadWorkspace();
@@ -1049,6 +1077,7 @@ async function main() {
   shell();
   backend = await createBackend();
   display = await loadDisplay();
+  await loadSuggestSettings();
   applyDisplay(display);
   document.body.classList.toggle("in-browser", !inTauri);
   editor = createEditor($("#editor"), {
@@ -1057,23 +1086,18 @@ async function main() {
     onChange: scheduleSave,
     onSaveAsFragment: (body) => newFragment(body, false),
     syncing,
-    onVimMode(mode) {
-      ui.vimMode = mode;
-      renderVimToggle();
-    },
-    onVimWrite: () => {
-      flushSave().then(() => toast("保存しました"));
-    },
-    onVimQuit: () => {
-      flushSave().then(() => backend.hideWindow());
+    history: {
+      index: suggest,
+      ghostEnabled: () => ghostOn,
+      onExclude: excludeSuggestion,
     },
   });
   wire();
   backend.onSummoned(onSummoned);
   backend.onIndexUpdated(onIndexUpdated);
-  if ((await guard(backend.getUiSetting(VIM_SETTING))) === "on") await setVim(true, false);
   ui.app = await backend.getState();
   await loadWorkspace();
+  await loadClips();
   if (!ui.app.workspaces.length) openSettings(null);
 }
 

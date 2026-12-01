@@ -118,11 +118,12 @@ export interface Backend {
 
   /** 呼び出し元のウィンドウに貼り付ける。keep=false ならアーカイブする */
   send(id: string, keep: boolean): Promise<Fragment>;
-  clipboardHistory(): Promise<string[]>;
+  /** クリップボード履歴のテキスト（新しい順、最大 limit 件） */
+  clipboardHistory(limit: number): Promise<string[]>;
   refreshRepos(): Promise<void>;
   hideWindow(): Promise<void>;
   setExpanded(expanded: boolean): Promise<void>;
-  /** 画面の設定（Vim モードなど）。設定 DB に保存する */
+  /** 画面の設定（表示設定、補完の除外リストなど）。設定 DB に保存する */
   getUiSetting(key: string): Promise<string | null>;
   setUiSetting(key: string, value: string): Promise<void>;
 
@@ -170,7 +171,7 @@ async function tauriBackend(): Promise<Backend> {
     touchRef: (workspaceId, token) => invoke("touch_ref", { workspaceId, token }),
     touchFragment: (id) => invoke("touch_fragment", { id }),
     send: (id, keep) => invoke("send", { id, keep }),
-    clipboardHistory: () => invoke("clipboard_history"),
+    clipboardHistory: (limit) => invoke("clipboard_history", { limit }),
     refreshRepos: () => invoke("refresh_repos"),
     hideWindow: () => invoke("hide_window"),
     async setExpanded(expanded) {
