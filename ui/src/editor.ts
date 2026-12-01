@@ -1,7 +1,7 @@
 // CodeMirror 6 のエディタ。参照トークンをチップで表示し、`@` で参照を、`/` でスキルを補完する。
 // 過去の入力（断片、クリップボード履歴）からは、ゴーストテキスト（Tab）と一覧（Ctrl+Space）で補完する。
 
-import { Compartment, EditorSelection, EditorState, Prec, StateEffect, StateField, type Text, Transaction } from "@codemirror/state";
+import { EditorState, Prec, StateEffect, StateField, type Text } from "@codemirror/state";
 import {
   Decoration,
   type DecorationSet,
@@ -10,12 +10,10 @@ import {
   ViewPlugin,
   type ViewUpdate,
   WidgetType,
-  drawSelection,
   keymap,
   placeholder,
 } from "@codemirror/view";
 import { defaultKeymap, history, historyKeymap } from "@codemirror/commands";
-import { Vim, getCM, vim } from "@replit/codemirror-vim";
 import type { Backend, Candidate, Kind } from "./api";
 import { KIND_NAMES, type RefToken, TOKEN_RE, decodeTokenText, renderLabels } from "./tokens";
 import { type Ghost, type SuggestIndex, type SuggestItem, type SuggestKind, insertText, isQueryChar, listQueryFrom, nextWordLength } from "./suggest";
@@ -131,12 +129,6 @@ export interface EditorOptions {
   onSaveAsFragment: (body: string) => void;
   /** 取得中のリポジトリがあるか（候補が空のときの表示用） */
   syncing: () => boolean;
-  /** Vim のモードが変わった（Vim を切ったときは null） */
-  onVimMode?: (mode: VimMode | null) => void;
-  /** Vim の `:w` */
-  onVimWrite?: () => void;
-  /** Vim の `:q` */
-  onVimQuit?: () => void;
   /** 過去の入力からの補完 */
   history?: HistoryOptions;
 }
@@ -147,128 +139,6 @@ export interface HistoryOptions {
   ghostEnabled: () => boolean;
   /** 一覧で Shift+Delete を押した（以後その候補を出さない） */
   onExclude: (text: string) => void;
-}
-
-// ---- Vim --------------------------------------------------------------------
-
-export type VimMode = "normal" | "insert" | "visual" | "visual-line" | "visual-block" | "replace";
-
-function vimModeOf(e: { mode: string; subMode?: string }): VimMode {
-  if (e.mode === "visual") return e.subMode === "linewise" ? "visual-line" : e.subMode === "blockwise" ? "visual-block" : "visual";
-  return e.mode === "insert" || e.mode === "replace" ? e.mode : "normal";
-}
-
-/** Ex コマンドは Vim 全体で1組なので、開いているエディタの設定を差し替えて呼ぶ */
-let exTarget: EditorOptions | null = null;
-let exDefined = false;
-function defineExCommands() {
-  if (exDefined) return;
-  exDefined = true;
-  Vim.defineEx("write", "w", () => exTarget?.onVimWrite?.());
-  Vim.defineEx("quit", "q", () => exTarget?.onVimQuit?.());
-  Vim.defineEx("wq", "wq", () => {
-    exTarget?.onVimWrite?.();
-    exTarget?.onVimQuit?.();
-  });
-  Vim.defineEx("xit", "x", () => {
-    exTarget?.onVimWrite?.();
-    exTarget?.onVimQuit?.();
-  });
-}
-
-/** pos を内側（両端を除く）に含むチップの範囲 */
-function chipAround(doc: Text, pos: number): { from: number; to: number } | null {
-  const line = doc.lineAt(pos);
-  for (const m of line.text.matchAll(new RegExp(TOKEN_RE.source, "g"))) {
-    const from = line.from + m.index!;
-    const to = from + m[0].length;
-    if (from < pos && pos < to && decodeTokenText(m[0])) return { from, to };
-    if (from >= pos) break;
-  }
-  return null;
-}
-
-/**
- * Vim の移動や編集はチップ（atomicRanges）を考えずに中身の文字列へ入り込むので、
- * - カーソルがチップの内側に入ったら、動いた向きに合わせてチップの前か後ろへ出す
- * - チップの一部だけを消す・置き換える変更は、チップ全体に広げる
- * これでチップは1文字のように扱われる（`x` で丸ごと消え、`l` で飛び越える）
- */
-const chipGuard = EditorState.transactionFilter.of((tr) => {
-  if (tr.docChanged) {
-    const doc = tr.startState.doc;
-    const specs: { from: number; to: number; insert: string }[] = [];
-    let widened = false;
-    tr.changes.iterChanges((fromA, toA, _fromB, _toB, inserted) => {
-      let from = fromA;
-      let to = toA;
-      if (to > from) {
-        const a = chipAround(doc, from);
-        if (a) from = a.from;
-        const b = chipAround(doc, to);
-        if (b) to = b.to;
-      }
-      if (from !== fromA || to !== toA) widened = true;
-      specs.push({ from, to, insert: inserted.toString() });
-    });
-    if (!widened) return tr;
-    // 広げた範囲どうしが重なったらまとめる
-    const merged: typeof specs = [];
-    for (const c of specs) {
-      const last = merged[merged.length - 1];
-      if (last && c.from <= last.to) {
-        last.to = Math.max(last.to, c.to);
-        last.insert += c.insert;
-      } else merged.push({ ...c });
-    }
-    const changes = tr.startState.changes(merged);
-    const head = changes.mapPos(merged[0].from) + merged[0].insert.length;
-    const userEvent = tr.annotation(Transaction.userEvent);
-    return {
-      changes,
-      selection: EditorSelection.cursor(head),
-      effects: tr.effects,
-      scrollIntoView: tr.scrollIntoView,
-      annotations: userEvent ? Transaction.userEvent.of(userEvent) : [],
-    };
-  }
-  if (!tr.selection) return tr;
-  const doc = tr.newDoc;
-  const prev = tr.startState.selection.main;
-  let moved = false;
-  const snap = (pos: number, old: number) => {
-    const c = chipAround(doc, pos);
-    if (!c) return pos;
-    moved = true;
-    return pos > old ? c.to : c.from;
-  };
-  const ranges = tr.selection.ranges.map((r) => EditorSelection.range(snap(r.anchor, prev.anchor), snap(r.head, prev.head)));
-  if (!moved) return tr;
-  return [tr, { selection: EditorSelection.create(ranges, tr.selection.mainIndex), sequential: true }];
-});
-
-/** Vim の状態。Vim を切っているときは null */
-function vimState(view: EditorView) {
-  const cm = getCM(view);
-  return cm?.state.vim ? cm : null;
-}
-
-/** Esc を Vim に渡すべきか（挿入・ビジュアルモード、入力途中のコマンド、`:` や `/` の入力欄） */
-function vimWantsEscape(view: EditorView): boolean {
-  const cm = vimState(view);
-  if (!cm) return false;
-  const v = cm.state.vim!;
-  const i = v.inputState;
-  return (
-    v.insertMode ||
-    v.visualMode ||
-    !!cm.state.dialog ||
-    i.keyBuffer.length > 0 ||
-    i.prefixRepeat.length > 0 ||
-    i.motionRepeat.length > 0 ||
-    i.operator !== null ||
-    i.registerName !== undefined
-  );
 }
 
 class AtPopup {
@@ -310,14 +180,7 @@ class AtPopup {
     else this.position();
   }
 
-  /** Vim のモードが変わったときなど、文書の変更なしに出し直す */
-  refresh() {
-    this.update({ docChanged: true, selectionSet: true, focusChanged: false, state: this.view.state, view: this.view } as ViewUpdate);
-  }
-
   compute(state: EditorState): AtQuery | null {
-    const cm = vimState(this.view);
-    if (cm && !cm.state.vim!.insertMode) return null;
     const sel = state.selection.main;
     if (!sel.empty) return null;
     const line = state.doc.lineAt(sel.head);
@@ -522,7 +385,7 @@ function placePopup(view: EditorView, dom: HTMLElement, pos: number) {
 
 // ---- 過去の入力からの補完 -------------------------------------------------------
 
-/** ゴーストテキストを出し直す（IME の確定後、Vim のモードの切り替え、設定の変更など） */
+/** ゴーストテキストを出し直す（IME の確定後、設定の変更など） */
 const refreshGhost = StateEffect.define<null>();
 
 /** 今編集している本文のうち、行 n を除いたもの（打ちかけの行が自分自身に一致しないように） */
@@ -593,8 +456,7 @@ class HistoryPopup {
     if (!this.active) return;
     if (u.docChanged) this.active.from = u.changes.mapPos(this.active.from, -1);
     if (!u.docChanged && !u.selectionSet && !u.focusChanged) return;
-    const cm = vimState(this.view);
-    if (!u.view.hasFocus || (cm && !cm.state.vim!.insertMode)) return this.close();
+    if (!u.view.hasFocus) return this.close();
     const sel = u.state.selection.main;
     const line = u.state.doc.lineAt(sel.head);
     if (!sel.empty || sel.head < this.active.from || this.active.from < line.from) return this.close();
@@ -760,10 +622,6 @@ export interface DraftEditor {
   closePopup(): void;
   /** ゴーストテキストを出し直す（候補や設定が変わったとき） */
   refreshGhost(): void;
-  setVim(on: boolean): void;
-  vimEnabled(): boolean;
-  /** Esc を Vim に渡すべきか */
-  vimWantsEscape(): boolean;
 }
 
 export function createEditor(parent: HTMLElement, opts: EditorOptions): DraftEditor {
@@ -807,8 +665,6 @@ export function createEditor(parent: HTMLElement, opts: EditorOptions): DraftEdi
       find(): ShownGhost | null {
         const view = this.view;
         if (!hist || !hist.ghostEnabled() || !view.hasFocus || view.composing || histRef?.open) return null;
-        const cm = vimState(view);
-        if (cm && !cm.state.vim!.insertMode) return null;
         const sel = view.state.selection.main;
         if (!sel.empty) return null;
         const line = view.state.doc.lineAt(sel.head);
@@ -842,8 +698,6 @@ export function createEditor(parent: HTMLElement, opts: EditorOptions): DraftEdi
   };
   const openHistory = (view: EditorView) => {
     if (!histRef || popupRef?.open) return false;
-    const cm = vimState(view);
-    if (cm && !cm.state.vim!.insertMode) return false;
     if (!histRef.show()) return false;
     view.dispatch({ effects: refreshGhost.of(null) });
     return true;
@@ -865,8 +719,7 @@ export function createEditor(parent: HTMLElement, opts: EditorOptions): DraftEdi
       // Ctrl+Space は IME の切り替えに使っている環境があるので Ctrl+J でも開く
       { key: "Ctrl-Space", run: openHistory },
       { key: "Ctrl-j", run: openHistory },
-      // Vim の挿入モードでは、一覧を閉じると同時にノーマルモードへ戻る
-      { key: "Escape", run: (v) => (histOpen() ? (closeHistory(v), !vimOn) : false) },
+      { key: "Escape", run: (v) => (histOpen() ? (closeHistory(v), true) : false) },
     ]),
   );
 
@@ -878,63 +731,13 @@ export function createEditor(parent: HTMLElement, opts: EditorOptions): DraftEdi
       { key: "Shift-Enter", run: () => (popupRef?.open && popupRef.items.length ? (popupRef.accept(true), true) : false) },
       { key: "Tab", run: () => (popupRef?.open ? (popupRef.cycleKind(1), true) : false) },
       { key: "Shift-Tab", run: () => (popupRef?.open ? (popupRef.cycleKind(-1), true) : false) },
-      // Vim の挿入モードでは、候補を閉じると同時にノーマルモードへ戻る
-      { key: "Escape", run: () => (popupRef?.open ? (popupRef.dismiss(), !vimOn) : false) },
+      { key: "Escape", run: () => (popupRef?.open ? (popupRef.dismiss(), true) : false) },
     ]),
   );
-  defineExCommands();
-  exTarget = opts;
-  let vimOn = false;
-  const vimSlot = new Compartment();
-  // Vim のモードを外に知らせる。vim() の ViewPlugin より後に作られるように並べる
-  // カーソルがチップの上にあるときは、Vim の四角いカーソル（中身の `@` を描く）の代わりにチップを枠で囲む
-  const vimWatch = ViewPlugin.define((view) => {
-    const cm = getCM(view);
-    const markChip = () =>
-      view.requestMeasure({
-        key: markChip,
-        read: () => {
-          const v = cm?.state.vim;
-          const head = view.state.selection.main.head;
-          if (!v || v.insertMode || !view.state.selection.main.empty) return null;
-          for (const el of view.contentDOM.querySelectorAll<HTMLElement>(".chip")) {
-            if (view.posAtDOM(el) === head) return el;
-          }
-          return null;
-        },
-        write: (el) => {
-          view.contentDOM.querySelector(".chip.vim-cursor")?.classList.remove("vim-cursor");
-          el?.classList.add("vim-cursor");
-          view.dom.classList.toggle("vim-on-chip", !!el);
-        },
-      });
-    const onMode = (e: { mode: string; subMode?: string }) => {
-      opts.onVimMode?.(vimModeOf(e));
-      popupRef?.refresh();
-      if (!vimState(view)?.state.vim!.insertMode) histRef?.close();
-      requestGhost(view);
-      markChip();
-    };
-    cm?.on("vim-mode-change", onMode);
-    opts.onVimMode?.("normal");
-    markChip();
-    return {
-      update: (u: ViewUpdate) => {
-        if (u.docChanged || u.selectionSet || u.viewportChanged) markChip();
-      },
-      destroy: () => {
-        cm?.off("vim-mode-change", onMode);
-        view.dom.classList.remove("vim-on-chip");
-      },
-    };
-  });
-  const vimExt = () => (vimOn ? [vim(), drawSelection(), chipGuard, vimWatch] : []);
   const extensions = () => [
     history(),
     historyKeys,
     popupKeys,
-    // Vim は他のキー割り当てより前に置く
-    vimSlot.of(vimExt()),
     keymap.of([...defaultKeymap.filter((b) => b.key !== "Mod-Enter"), ...historyKeymap]),
     EditorView.lineWrapping,
     placeholder("1行目がタイトルになります。@ で参照・断片、/ でスキルを挿入"),
@@ -967,14 +770,5 @@ export function createEditor(parent: HTMLElement, opts: EditorOptions): DraftEdi
       histRef?.close();
     },
     refreshGhost: () => view.dispatch({ effects: refreshGhost.of(null) }),
-    setVim(on) {
-      if (on === vimOn) return;
-      vimOn = on;
-      view.dispatch({ effects: vimSlot.reconfigure(vimExt()) });
-      if (!on) opts.onVimMode?.(null);
-      popupRef?.refresh();
-    },
-    vimEnabled: () => vimOn,
-    vimWantsEscape: () => vimWantsEscape(view),
   };
 }

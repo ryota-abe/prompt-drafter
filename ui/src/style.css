@@ -520,7 +520,7 @@ body.expanded #editor .cm-content {
   color: var(--text-2);
 }
 
-/* ---- 送信ボタンと Vim の切り替え（エディタ右下にフロート） ---- */
+/* ---- 送信ボタン（エディタ右下にフロート） ---- */
 .pane-float {
   display: flex;
   align-items: center;
@@ -530,65 +530,6 @@ body.expanded #editor .cm-content {
   bottom: 14px;
   z-index: 20;
 }
-/* ---- Vim ---- */
-.vim-toggle {
-  flex: none;
-  min-width: 64px;
-  min-height: 24px;
-  padding: 2px 8px;
-  border: 1px solid var(--line-strong);
-  border-radius: 4px;
-  background: var(--bg);
-  color: var(--muted);
-  font-family: var(--mono);
-  font-size: 11px;
-  letter-spacing: 0.02em;
-}
-.vim-toggle:hover {
-  background: var(--panel-2);
-}
-.vim-toggle.on {
-  border-color: transparent;
-  background: var(--panel-2);
-  color: var(--text);
-  font-weight: 700;
-}
-.vim-toggle.mode-insert {
-  background: var(--chip-bg);
-  color: var(--chip-fg);
-}
-.vim-toggle.mode-visual,
-.vim-toggle.mode-replace {
-  background: var(--warn-bg);
-  color: var(--warn-fg);
-}
-/* Vim では選択範囲を CodeMirror が描く（drawSelection） */
-.cm-editor .cm-selectionLayer .cm-selectionBackground {
-  background: var(--sel) !important;
-}
-/* カーソルがチップの上にあるとき */
-.cm-editor.vim-on-chip .cm-fat-cursor {
-  visibility: hidden;
-}
-.chip.vim-cursor {
-  outline: 2px solid var(--accent);
-  outline-offset: 1px;
-}
-.cm-vim-panel {
-  padding: 2px 8px;
-  font-family: var(--mono);
-  font-size: 12px;
-  background: var(--panel);
-  color: var(--text);
-}
-.cm-vim-panel input {
-  border: none;
-  outline: none;
-  background: transparent;
-  color: inherit;
-  font: inherit;
-}
-
 .send-wrap {
   display: flex;
   position: relative;
