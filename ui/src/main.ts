@@ -2,7 +2,16 @@ import "./style.css";
 import { type AppState, type Backend, type Fragment, type RepoStatus, type Workspace, createBackend, inTauri } from "./api";
 import { type DraftEditor, createEditor } from "./editor";
 import { archiveSvg, fullTime, h, pinSvg, timeEl, unarchiveSvg } from "./dom";
-import { DEFAULT_EDITOR_FONT_SIZE, type DisplaySettings, EDITOR_FONTS, EDITOR_FONT_SIZES, applyDisplay, normalizeDisplay, normalizeEditorFontSize } from "./fonts";
+import {
+  DEFAULT_EDITOR_FONT_SIZE,
+  DEFAULT_EDITOR_LINE_HEIGHT,
+  type DisplaySettings,
+  EDITOR_FONTS,
+  EDITOR_FONT_SIZES,
+  EDITOR_LINE_HEIGHTS,
+  applyDisplay,
+  normalizeDisplay,
+} from "./fonts";
 import { parseTokens, renderLabels } from "./tokens";
 import { MAX_CLIP, SuggestIndex } from "./suggest";
 
@@ -757,9 +766,10 @@ async function importWorkspace() {
 // 画面の設定（getUiSetting / setUiSetting）のキー。空は既定
 const FONT_SETTING = "editor_font";
 const FONT_SIZE_SETTING = "editor_font_size";
+const LINE_HEIGHT_SETTING = "editor_line_height";
 
 /** 保存済みの表示設定 */
-let display: DisplaySettings = { editorFont: null, editorFontSize: null };
+let display: DisplaySettings = { editorFont: null, editorFontSize: null, editorLineHeight: null };
 let displaySaved = false;
 
 function setDisplay(d: DisplaySettings) {
@@ -773,6 +783,7 @@ function displayFromForm(): DisplaySettings {
   return normalizeDisplay({
     editorFont: $<HTMLSelectElement>("#editor-font").value,
     editorFontSize: Number($<HTMLSelectElement>("#editor-font-size").value),
+    editorLineHeight: Number($<HTMLSelectElement>("#editor-line-height").value),
   });
 }
 
@@ -790,6 +801,13 @@ function openDisplay() {
     ...EDITOR_FONT_SIZES.map((n) => h("option", { value: String(n) }, n === DEFAULT_EDITOR_FONT_SIZE ? `${n}（既定）` : String(n))),
   );
   size.value = String(display.editorFontSize ?? DEFAULT_EDITOR_FONT_SIZE);
+  const lineHeight = $<HTMLSelectElement>("#editor-line-height");
+  lineHeight.replaceChildren(
+    ...EDITOR_LINE_HEIGHTS.map((n) =>
+      h("option", { value: String(n) }, n === DEFAULT_EDITOR_LINE_HEIGHT ? `${n.toFixed(1)}（既定）` : n.toFixed(1)),
+    ),
+  );
+  lineHeight.value = String(display.editorLineHeight ?? DEFAULT_EDITOR_LINE_HEIGHT);
   $<HTMLInputElement>("#ghost-on").checked = ghostOn;
   setDisplay(display);
   displaySaved = false;
@@ -805,6 +823,7 @@ async function saveDisplay(e: Event) {
     Promise.all([
       backend.setUiSetting(FONT_SETTING, d.editorFont ?? ""),
       backend.setUiSetting(FONT_SIZE_SETTING, d.editorFontSize ? String(d.editorFontSize) : ""),
+      backend.setUiSetting(LINE_HEIGHT_SETTING, d.editorLineHeight ? String(d.editorLineHeight) : ""),
       backend.setUiSetting(GHOST_SETTING, ghost ? "on" : "off"),
     ]).then(() => true),
   );
@@ -817,8 +836,8 @@ async function saveDisplay(e: Event) {
 
 async function loadDisplay(): Promise<DisplaySettings> {
   const get = (key: string) => backend.getUiSetting(key).catch(() => null);
-  const [font, size] = await Promise.all([get(FONT_SETTING), get(FONT_SIZE_SETTING)]);
-  return normalizeDisplay({ editorFont: font, editorFontSize: normalizeEditorFontSize(size) });
+  const [font, size, lineHeight] = await Promise.all([get(FONT_SETTING), get(FONT_SIZE_SETTING), get(LINE_HEIGHT_SETTING)]);
+  return normalizeDisplay({ editorFont: font, editorFontSize: size === null ? null : Number(size), editorLineHeight: lineHeight === null ? null : Number(lineHeight) });
 }
 
 /** 保存せずに閉じたら（キャンセル、Esc）元の表示に戻す */
@@ -981,6 +1000,8 @@ function shell() {
             <select id="editor-font"></select></label>
           <label>文字サイズ<span class="hint">px</span>
             <select id="editor-font-size"></select></label>
+          <label>行の高さ<span class="hint">倍</span>
+            <select id="editor-line-height"></select></label>
         </div>
         <div id="font-preview" class="font-preview" aria-hidden="true">プロンプトの1行目がタイトルになります
 @ で参照を挿入 · auth.ts 0O 1lI</div>
@@ -1049,7 +1070,7 @@ function wire() {
   $("#display-cancel").onclick = () => $<HTMLDialogElement>("#display").close();
   $("#display").addEventListener("close", onDisplayClosed);
   // 選んだ時点でエディタにも反映して見比べられるようにする
-  for (const id of ["#editor-font", "#editor-font-size"]) $(id).addEventListener("change", () => setDisplay(displayFromForm()));
+  for (const id of ["#editor-font", "#editor-font-size", "#editor-line-height"]) $(id).addEventListener("change", () => setDisplay(displayFromForm()));
   document.addEventListener("keydown", onKey, true);
 }
 

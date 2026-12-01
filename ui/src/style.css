@@ -35,6 +35,8 @@
   /* エディタ本文のフォント。表示設定で選ぶと、選んだフォントのあとに --sans を付けた値で上書きする */
   --editor-font: var(--sans);
   --editor-font-size: 14px;
+  /* エディタ本文の行の高さ（文字サイズの何倍か）。表示設定で変えられる */
+  --editor-line-height: 2;
   color-scheme: light;
 }
 
@@ -485,7 +487,7 @@ body.expanded #nav {
 }
 #editor .cm-scroller {
   font-family: var(--editor-font);
-  line-height: 2;
+  line-height: var(--editor-line-height);
 }
 #editor .cm-content {
   padding: 10px 6px 64px;
@@ -929,7 +931,7 @@ dialog label.check input {
   white-space: pre-wrap;
   font-family: var(--editor-font);
   font-size: var(--editor-font-size);
-  line-height: 2;
+  line-height: var(--editor-line-height);
   padding: 6px 10px;
   border: 1px solid var(--line);
   border-radius: 6px;
