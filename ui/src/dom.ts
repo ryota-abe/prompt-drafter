@@ -94,3 +94,21 @@ export function fullTime(ms: number): string {
 export function timeEl(ms: number, attrs: Attrs = {}): HTMLTimeElement {
   return h("time", { ...attrs, datetime: new Date(ms).toISOString(), title: fullTime(ms) }, shortTime(ms));
 }
+
+/**
+ * 一覧で選んだ項目を見える位置までスクロールする。端の手前で止めず、前後の項目も見えるように
+ * margin（既定は項目 1 つ分）の余白を残す。
+ */
+export function revealWithMargin(el: Element | null | undefined, margin?: number) {
+  if (!(el instanceof HTMLElement)) return;
+  let box = el.parentElement;
+  while (box && !/(auto|scroll)/.test(getComputedStyle(box).overflowY)) box = box.parentElement;
+  if (!box) return;
+  const r = el.getBoundingClientRect();
+  const top = box.getBoundingClientRect().top + box.clientTop;
+  const bottom = top + box.clientHeight;
+  // 一覧が低くて上下の余白が取れないときは、項目が真ん中に来る程度にとどめる
+  const m = Math.min(margin ?? r.height, Math.max(0, (box.clientHeight - r.height) / 2));
+  if (r.top < top + m) box.scrollTop -= top + m - r.top;
+  else if (r.bottom > bottom - m) box.scrollTop += r.bottom - (bottom - m);
+}
