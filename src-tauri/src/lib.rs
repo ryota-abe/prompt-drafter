@@ -6,7 +6,7 @@ use drafter_core::backup::ImportSummary;
 use drafter_core::complete::{complete as run_complete, Candidate, CompleteContext, Kind};
 use drafter_core::store::Status;
 use drafter_core::token::{render_for_send, RenderMode};
-use drafter_core::workspace::{detect_workspace, import_code_workspace as import_ws, RepoSpec, Workspace};
+use drafter_core::workspace::{import_code_workspace as import_ws, RepoSpec, Workspace};
 use state::{App, AppStateView, FragmentView, RepoStatus};
 use std::path::Path;
 use std::time::Duration;
@@ -248,12 +248,7 @@ fn summon(handle: &AppHandle) {
     let app = handle.state::<App>();
     if let Some(fg) = app.platform.foreground_window() {
         if !is_own_window(&window, fg.handle) {
-            if let Ok(workspaces) = app.store().list_workspaces() {
-                if let Some(ws) = detect_workspace(&workspaces, &fg.title) {
-                    let _ = app.set_current_workspace(&ws.id);
-                }
-            }
-            app.set_target(fg);
+            app.remember_caller(fg);
         }
     }
     let _ = window.show();

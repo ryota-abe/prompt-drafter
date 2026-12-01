@@ -5,7 +5,7 @@ use drafter_core::git::RepoCache;
 use drafter_core::skills::{default_skill_dirs, scan_skill_dir, Skill};
 use drafter_core::store::{Fragment, Store};
 use drafter_core::title::title_from_body;
-use drafter_core::workspace::{RepoSpec, Workspace};
+use drafter_core::workspace::{detect_workspace, RepoSpec, Workspace};
 use drafter_core::RepoIndex;
 use drafter_os::{Platform, TargetWindow};
 use serde::Serialize;
@@ -157,6 +157,19 @@ impl App {
 
     pub fn set_target(&self, t: TargetWindow) {
         *self.target.lock().unwrap_or_else(|e| e.into_inner()) = Some(t);
+    }
+
+    /// ホットキーを押した時点の前面ウィンドウを送信先として覚え、
+    /// タイトルが登録済みのリポジトリ名と一致すればワークスペースも切り替える。
+    pub fn remember_caller(&self, fg: TargetWindow) {
+        // store のロックはこの文の終わりで外す。`if let Ok(..) = self.store()...` と書くと
+        // 本体が終わるまでロックが残り、set_current_workspace で同じロックを取りにいって
+        // メインスレッドが固まる（ホットキーもトレイのメニューも効かなくなる）
+        let workspaces = self.store().list_workspaces().unwrap_or_default();
+        if let Some(ws) = detect_workspace(&workspaces, &fg.title) {
+            let _ = self.set_current_workspace(&ws.id);
+        }
+        self.set_target(fg);
     }
 
     // ---- スキル -------------------------------------------------------------
@@ -315,6 +328,33 @@ mod tests {
             .output()
             .unwrap();
         assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    }
+
+    /// 前面ウィンドウのタイトルがリポジトリ名と一致したら、固まらずにワークスペースを切り替える。
+    #[test]
+    fn remember_caller_switches_workspace_without_deadlock() {
+        let tmp = tempfile::tempdir().unwrap();
+        let app = std::sync::Arc::new(App::open(&tmp.path().join("data"), Box::new(DummyPlatform::default())).unwrap());
+        let other = Workspace::new("その他");
+        let mut pay = Workspace::new("決済");
+        pay.add_repo(RepoSpec::from_source("https://github.com/acme/api.git"));
+        app.store().save_workspace(&other).unwrap();
+        app.store().save_workspace(&pay).unwrap();
+        app.set_current_workspace(&other.id).unwrap();
+
+        let target = TargetWindow { handle: 7, title: "auth.ts - api - Cursor".into(), app: "Cursor".into() };
+        // ロックを二重に取ると戻ってこないので、別スレッドで動かして時間で打ち切る
+        let (tx, rx) = std::sync::mpsc::channel();
+        let (a, t) = (app.clone(), target.clone());
+        std::thread::spawn(move || {
+            a.remember_caller(t);
+            let _ = tx.send(());
+        });
+        rx.recv_timeout(std::time::Duration::from_secs(5))
+            .expect("remember_caller が戻らない（store のロックを二重に取っている）");
+
+        assert_eq!(app.current_workspace_id().as_deref(), Some(pay.id.as_str()));
+        assert_eq!(app.target(), Some(target));
     }
 
     /// ワークスペース登録 → 取得 → 補完 → 送信（ダミーの貼り付け）→ アーカイブ、の一連の流れ。
