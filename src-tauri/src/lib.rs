@@ -193,9 +193,10 @@ async fn tokio_sleep(d: Duration) {
     let _ = tauri::async_runtime::spawn_blocking(move || std::thread::sleep(d)).await;
 }
 
+/// クリップボード履歴のテキスト（新しい順）。Windows の履歴は最大 25 件
 #[tauri::command]
-async fn clipboard_history(app: State<'_, App>) -> CmdResult<Vec<String>> {
-    Ok(app.platform.clipboard_history(10))
+async fn clipboard_history(app: State<'_, App>, limit: Option<usize>) -> CmdResult<Vec<String>> {
+    Ok(app.platform.clipboard_history(limit.unwrap_or(10).min(25)))
 }
 
 #[tauri::command]

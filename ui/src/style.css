@@ -785,6 +785,26 @@ body.expanded #editor .cm-content {
   flex: none;
 }
 
+/* ---- 過去の入力からの補完 ---- */
+#editor .cm-ghost {
+  color: var(--muted);
+  opacity: 0.75;
+  pointer-events: none;
+}
+.hist-popup .at-label {
+  flex: 1;
+  min-width: 0;
+  max-width: none;
+}
+.hist-popup .k-hist-line .at-label {
+  color: var(--text);
+}
+.hist-popup .at-detail {
+  flex: none;
+  color: var(--muted);
+  font-size: 11px;
+}
+
 /* ---- Ctrl+P ---- */
 .switcher {
   position: fixed;
@@ -946,6 +966,13 @@ dialog select {
   border-radius: 6px;
   background: var(--bg);
   color: var(--text);
+}
+dialog label.check {
+  font-weight: 400;
+}
+dialog label.check input {
+  margin: 0 4px 0 0;
+  vertical-align: -2px;
 }
 .field-row {
   display: flex;

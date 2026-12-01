@@ -353,6 +353,135 @@ await test("データを書き出し、別の PC で書いた断片を読み込�
 
 // ---- Vim ----
 
+// ---- 過去の入力からの補完 ----
+
+const ghost = (page) => page.evaluate(() => document.querySelector("#editor .cm-ghost")?.textContent ?? null);
+const hiddenCount = (page) => page.evaluate(() => window.__mockHidden);
+/** 本文（ゴーストテキストを除く） */
+const text = (page) =>
+  page.evaluate(() =>
+    [...document.querySelectorAll("#editor .cm-line")]
+      .map((l) => {
+        const c = l.cloneNode(true);
+        c.querySelectorAll(".cm-ghost").forEach((g) => g.remove());
+        return c.textContent;
+      })
+      .join("\n"),
+  );
+
+/** 設定（除外リストなど）を消して、新しい断片で書き始める */
+async function freshFragment(page) {
+  await page.evaluate(() => localStorage.clear());
+  await page.reload();
+  await page.waitForSelector(".cm-content");
+  await page.waitForTimeout(150);
+  await page.click(".cm-content");
+  await page.keyboard.press("Control+n");
+  await page.waitForSelector("#editor .cm-placeholder");
+}
+
+await test("過去の断片から続きをゴーストテキストで出し、Ctrl+→ で 1 語ずつ、Tab で全部確定する", async (page) => {
+  await freshFragment(page);
+  await page.keyboard.type("現");
+  assert.equal(await ghost(page), null);
+  await page.keyboard.type("状");
+  assert.equal(await ghost(page), "の Playwright 構成を踏まえて、決済画面のE2Eテスト方針を提案してください。");
+  await page.keyboard.press("Control+ArrowRight");
+  assert.equal(await text(page), "現状の");
+  await page.keyboard.press("Control+ArrowRight");
+  assert.equal(await text(page), "現状の Playwright");
+  assert.equal(await ghost(page), " 構成を踏まえて、決済画面のE2Eテスト方針を提案してください。");
+  await page.keyboard.press("Tab");
+  assert.equal(await text(page), "現状の Playwright 構成を踏まえて、決済画面のE2Eテスト方針を提案してください。");
+  assert.equal(await ghost(page), null);
+});
+
+await test("ゴーストテキストは行の途中や @ 補完の最中には出さない", async (page) => {
+  await freshFragment(page);
+  await page.keyboard.type("現状");
+  assert.ok(await ghost(page));
+  await page.keyboard.press("ArrowLeft");
+  assert.equal(await ghost(page), null);
+  await page.keyboard.press("End");
+  await page.keyboard.type(" @b ma");
+  await page.waitForSelector(".at-item");
+  assert.equal(await ghost(page), null);
+});
+
+await test("https:// を省いて打った URL をクリップボード履歴から補完する", async (page) => {
+  await freshFragment(page);
+  await page.keyboard.type("github.com/ex");
+  assert.equal(await ghost(page), "ample/infra/pull/42");
+  await page.keyboard.press("Tab");
+  assert.equal(await text(page), "https://github.com/example/infra/pull/42");
+});
+
+await test("Ctrl+Space の一覧で部分一致の候補を選んで挿入する", async (page) => {
+  await freshFragment(page);
+  await page.keyboard.type("見て pull");
+  await page.keyboard.press("Control+Space");
+  await page.waitForSelector(".hist-popup .at-item");
+  const first = await page.textContent(".hist-popup .at-item.selected .at-label");
+  assert.equal(first, "https://github.com/example/infra/pull/42");
+  await page.keyboard.press("Enter");
+  await page.waitForSelector(".hist-popup", { state: "hidden" });
+  assert.equal(await text(page), "見て https://github.com/example/infra/pull/42");
+  // 行の候補は、一致したところから行末までを入れる。Tab で種類を絞れる
+  await page.keyboard.press("Enter");
+  await page.keyboard.type("提案して");
+  await page.keyboard.press("Control+Space");
+  await page.waitForSelector(".hist-popup .at-item");
+  await page.keyboard.press("Tab");
+  await page.keyboard.press("Tab");
+  await page.keyboard.press("Tab");
+  assert.equal(await page.textContent(".hist-popup .at-tab.on"), "行");
+  await page.keyboard.press("Enter");
+  assert.ok((await text(page)).endsWith("\n提案してください。"), await text(page));
+  // Esc は一覧だけを閉じる（小窓は隠さない）
+  await page.keyboard.press("Control+j");
+  await page.waitForSelector(".hist-popup .at-tabs");
+  await page.keyboard.press("Escape");
+  await page.waitForSelector(".hist-popup", { state: "hidden" });
+  assert.equal(await hiddenCount(page), 0);
+});
+
+await test("一覧で Shift+Delete を押した候補は、以後ゴーストテキストにも一覧にも出さない", async (page) => {
+  await freshFragment(page);
+  await page.keyboard.type("infra/pull");
+  await page.keyboard.press("Control+Space");
+  await page.waitForSelector(".hist-popup .at-item");
+  assert.equal(await page.textContent(".hist-popup .at-item.selected .at-label"), "https://github.com/example/infra/pull/42");
+  await page.keyboard.press("Shift+Delete");
+  await page.locator(".toast", { hasText: "候補から除外しました" }).waitFor();
+  assert.equal(await page.locator(".hist-popup .at-item", { hasText: "pull/42" }).count(), 0);
+  await page.keyboard.press("Escape");
+  // 再読み込みしても残る
+  await page.reload();
+  await page.waitForSelector(".cm-content");
+  await page.waitForTimeout(150);
+  await page.click(".cm-content");
+  await page.keyboard.press("Control+n");
+  await page.keyboard.type("github.com/ex");
+  assert.equal(await ghost(page), null);
+  await page.evaluate(() => localStorage.clear());
+});
+
+await test("表示設定でゴーストテキストを切れる", async (page) => {
+  await freshFragment(page);
+  await openDisplay(page);
+  assert.equal(await page.isChecked("#ghost-on"), true);
+  await page.uncheck("#ghost-on");
+  await page.click("#display button[type=submit]");
+  await page.waitForSelector("#display", { state: "hidden" });
+  await page.click(".cm-content");
+  await page.keyboard.type("現状");
+  assert.equal(await ghost(page), null);
+  // 一覧は使える
+  await page.keyboard.press("Control+Space");
+  await page.waitForSelector(".hist-popup .at-item");
+  await page.evaluate(() => localStorage.clear());
+});
+
 const vimMode = (page) => page.textContent("#vim-toggle");
 const hidden = (page) => page.evaluate(() => window.__mockHidden);
 
@@ -462,6 +591,21 @@ await test("Vim：:w で保存、:q で小窓を隠す", async (page) => {
   await page.keyboard.type(":q");
   await page.keyboard.press("Enter");
   await page.waitForFunction(() => window.__mockHidden === 1);
+});
+
+await test("Vim：ゴーストテキストは挿入モードでだけ出す", async (page) => {
+  await page.evaluate(() => localStorage.clear());
+  await page.reload();
+  await page.waitForSelector(".cm-content");
+  await page.click(".cm-content");
+  await page.keyboard.press("Control+n");
+  await vimOn(page);
+  await page.keyboard.type("i現状");
+  assert.ok(await ghost(page));
+  await page.keyboard.press("Escape");
+  assert.equal(await vimMode(page), "NORMAL");
+  await page.waitForFunction(() => !document.querySelector("#editor .cm-ghost"));
+  await page.evaluate(() => localStorage.clear());
 });
 
 await browser.close();

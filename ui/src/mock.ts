@@ -114,7 +114,11 @@ let fragments: Fragment[] = [
 ];
 
 const recentRefs: string[] = [];
-const history = ["TypeError: Cannot read properties of undefined (reading 'token')", "npm run test -- checkout"];
+const history = [
+  "TypeError: Cannot read properties of undefined (reading 'token')",
+  "npm run test -- checkout",
+  "https://github.com/example/infra/pull/42",
+];
 
 function fuzzy(q: string, text: string): [number, number][] | null {
   if (!q) return [];
@@ -391,8 +395,8 @@ export function mockBackend(): Backend {
       w.__mockSent.push({ text: renderLabels(find(id).body), keep });
       return update(id, { status: keep ? find(id).status : "archived", lastSentAt: Date.now(), lastSentTo: "Cursor" });
     },
-    async clipboardHistory() {
-      return history;
+    async clipboardHistory(limit) {
+      return history.slice(0, limit);
     },
     async refreshRepos() {},
     async hideWindow() {

@@ -4,6 +4,7 @@ import { type DraftEditor, type VimMode, createEditor } from "./editor";
 import { archiveSvg, fullTime, h, pinSvg, timeEl, unarchiveSvg } from "./dom";
 import { DEFAULT_EDITOR_FONT_SIZE, type DisplaySettings, EDITOR_FONTS, EDITOR_FONT_SIZES, applyDisplay, normalizeDisplay, normalizeEditorFontSize } from "./fonts";
 import { parseTokens, renderLabels } from "./tokens";
+import { MAX_CLIP, SuggestIndex } from "./suggest";
 
 // ---- 状態 -------------------------------------------------------------------
 
@@ -39,6 +40,62 @@ const current = () => ui.fragments.find((f) => f.id === ui.currentId) ?? null;
 const currentWs = () => ui.app.workspaces.find((w) => w.id === ui.app.currentWorkspaceId) ?? null;
 const syncing = () => ui.app.repoStatus.some((r) => r.state === "pending" || r.state === "syncing");
 const dialogOpen = () => document.querySelector("dialog[open]") !== null;
+
+// ---- 過去の入力からの補完 -------------------------------------------------------
+
+// 画面の設定のキー
+const GHOST_SETTING = "suggest_ghost";
+const EXCLUDES_SETTING = "suggest_excludes";
+/** クリップボード履歴から読む件数（Windows の履歴の上限） */
+const CLIP_LIMIT = 25;
+
+const suggest = new SuggestIndex();
+let clips: string[] = [];
+let ghostOn = true;
+
+/** 補完の出所を今の断片とクリップボード履歴に合わせる（本文が変わったものだけ作り直す） */
+function syncSuggest() {
+  const keys = new Set<string>();
+  for (const f of ui.fragments) {
+    // 今編集している断片は、エディタが打ちかけの行を除いて渡す
+    if (f.id === ui.currentId) continue;
+    const key = `f:${f.id}`;
+    keys.add(key);
+    suggest.setSource(key, f.body, { time: f.updatedAt, pinned: f.pinned });
+  }
+  const now = Date.now();
+  clips.forEach((c, i) => {
+    const key = `c:${c}`;
+    if (c.length > MAX_CLIP || keys.has(key)) return;
+    keys.add(key);
+    suggest.setSource(key, c, { time: now - i * 1000, pinned: false });
+  });
+  suggest.retain(keys);
+}
+
+async function loadClips() {
+  clips = (await backend.clipboardHistory(CLIP_LIMIT).catch(() => null)) ?? [];
+  syncSuggest();
+  editor.refreshGhost();
+}
+
+async function loadSuggestSettings() {
+  const get = (key: string) => backend.getUiSetting(key).catch(() => null);
+  const [ghost, excludes] = await Promise.all([get(GHOST_SETTING), get(EXCLUDES_SETTING)]);
+  ghostOn = ghost !== "off";
+  try {
+    const list = JSON.parse(excludes ?? "[]");
+    if (Array.isArray(list)) for (const e of list) if (typeof e === "string") suggest.excludes.add(e);
+  } catch {}
+}
+
+async function excludeSuggestion(text: string) {
+  suggest.excludes.add(text);
+  editor.refreshGhost();
+  if (await guard(backend.setUiSetting(EXCLUDES_SETTING, JSON.stringify([...suggest.excludes])).then(() => true))) {
+    toast("候補から除外しました");
+  }
+}
 
 function upsert(f: Fragment) {
   const i = ui.fragments.findIndex((x) => x.id === f.id);
@@ -441,6 +498,7 @@ async function setVim(on: boolean, save = true) {
 }
 
 function render() {
+  syncSuggest();
   renderHeader();
   renderNav();
   renderBanner();
@@ -474,7 +532,7 @@ async function openSwitcher() {
   switcher.query = "";
   switcher.selected = 0;
   switcher.filter = ui.filter;
-  switcher.clips = (await guard(backend.clipboardHistory())) ?? [];
+  switcher.clips = (await guard(backend.clipboardHistory(10))) ?? [];
   renderSwitcher();
   $<HTMLInputElement>("#switch-input").focus();
 }
@@ -763,6 +821,7 @@ function openDisplay() {
     ...EDITOR_FONT_SIZES.map((n) => h("option", { value: String(n) }, n === DEFAULT_EDITOR_FONT_SIZE ? `${n}（既定）` : String(n))),
   );
   size.value = String(display.editorFontSize ?? DEFAULT_EDITOR_FONT_SIZE);
+  $<HTMLInputElement>("#ghost-on").checked = ghostOn;
   setDisplay(display);
   displaySaved = false;
   $<HTMLDialogElement>("#display").showModal();
@@ -772,14 +831,17 @@ function openDisplay() {
 async function saveDisplay(e: Event) {
   e.preventDefault();
   const d = displayFromForm();
+  const ghost = $<HTMLInputElement>("#ghost-on").checked;
   const saved = await guard(
     Promise.all([
       backend.setUiSetting(FONT_SETTING, d.editorFont ?? ""),
       backend.setUiSetting(FONT_SIZE_SETTING, d.editorFontSize ? String(d.editorFontSize) : ""),
+      backend.setUiSetting(GHOST_SETTING, ghost ? "on" : "off"),
     ]).then(() => true),
   );
   if (!saved) return;
   display = d;
+  ghostOn = ghost;
   displaySaved = true;
   $<HTMLDialogElement>("#display").close();
 }
@@ -794,6 +856,7 @@ async function loadDisplay(): Promise<DisplaySettings> {
 function onDisplayClosed() {
   if (!displaySaved) setDisplay(display);
   editor.focus();
+  editor.refreshGhost();
 }
 
 // ---- データの書き出しと読み込み ---------------------------------------------------
@@ -955,6 +1018,8 @@ function shell() {
         </div>
         <div id="font-preview" class="font-preview" aria-hidden="true">プロンプトの1行目がタイトルになります
 @ で参照を挿入 · auth.ts 0O 1lI</div>
+        <label class="check"><span><input id="ghost-on" type="checkbox" /> 入力中に、過去の入力から続きを薄く表示する</span>
+          <span class="hint">断片の本文とクリップボード履歴から探します。Tab で確定、Ctrl+→ で 1 語ずつ確定。一覧は Ctrl+Space（または Ctrl+J）</span></label>
         <div class="dialog-actions">
           <span class="spacer"></span>
           <button id="display-cancel" type="button">キャンセル</button>
@@ -1029,6 +1094,7 @@ function wire() {
 async function onSummoned(s: AppState) {
   const wsChanged = s.currentWorkspaceId !== ui.app.currentWorkspaceId;
   ui.app = s;
+  loadClips();
   if (switcher.open) closeSwitcher(false);
   if (dialogOpen()) return render();
   if (wsChanged) await loadWorkspace();
@@ -1049,6 +1115,7 @@ async function main() {
   shell();
   backend = await createBackend();
   display = await loadDisplay();
+  await loadSuggestSettings();
   applyDisplay(display);
   document.body.classList.toggle("in-browser", !inTauri);
   editor = createEditor($("#editor"), {
@@ -1067,6 +1134,11 @@ async function main() {
     onVimQuit: () => {
       flushSave().then(() => backend.hideWindow());
     },
+    history: {
+      index: suggest,
+      ghostEnabled: () => ghostOn,
+      onExclude: excludeSuggestion,
+    },
   });
   wire();
   backend.onSummoned(onSummoned);
@@ -1074,6 +1146,7 @@ async function main() {
   if ((await guard(backend.getUiSetting(VIM_SETTING))) === "on") await setVim(true, false);
   ui.app = await backend.getState();
   await loadWorkspace();
+  await loadClips();
   if (!ui.app.workspaces.length) openSettings(null);
 }
 
