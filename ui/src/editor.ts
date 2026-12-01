@@ -1,7 +1,7 @@
 // CodeMirror 6 のエディタ。参照トークンをチップで表示し、`@` で参照を、`/` でスキルを補完する。
 // 過去の入力（断片、クリップボード履歴）からは、ゴーストテキスト（Tab）と一覧（Ctrl+Space）で補完する。
 
-import { EditorState, Prec, StateEffect, StateField, type Text } from "@codemirror/state";
+import { EditorSelection, EditorState, Prec, StateEffect, StateField, type Text, type Transaction } from "@codemirror/state";
 import {
   Decoration,
   type DecorationSet,
@@ -17,7 +17,7 @@ import { defaultKeymap, history, historyKeymap } from "@codemirror/commands";
 import type { Backend, Candidate, Kind } from "./api";
 import { KIND_NAMES, type RefToken, TOKEN_RE, decodeTokenText, renderLabels } from "./tokens";
 import { type Ghost, type SuggestIndex, type SuggestItem, type SuggestKind, insertText, isQueryChar, listQueryFrom, nextWordLength } from "./suggest";
-import { h, highlight, pinSvg, timeEl } from "./dom";
+import { h, highlight, pinSvg, revealWithMargin, timeEl } from "./dom";
 import { type GraphRow, graphSvg, layoutGraph } from "./graph";
 
 // ---- タイトル行 ---------------------------------------------------------------
@@ -36,6 +36,26 @@ const titleLine = StateField.define<DecorationSet>({
   update: (deco, tr) => (tr.docChanged ? titleDecorations(tr.state.doc) : deco),
   provide: (f) => EditorView.decorations.from(f),
 });
+
+// ---- カーソルの前後の余白 ---------------------------------------------------
+
+/** カーソルを見える位置までスクロールするとき、上下に残す行数 */
+const CURSOR_MARGIN_LINES = 2;
+
+/**
+ * カーソルを動かしてスクロールするとき、端に着く前にスクロールを始めて前後の行が見えるようにする。
+ * cursorScrollMargin は固定の px なので、文字サイズとエディタの高さに合わせてここで余白を決める。
+ */
+function withCursorMargin(trs: readonly Transaction[], view: EditorView): readonly Transaction[] {
+  if (!trs.some((tr) => tr.scrollIntoView)) return trs;
+  const last = trs[trs.length - 1].state;
+  const lineHeight = view.defaultLineHeight;
+  // エディタが低くて余白が取れないときは、カーソルの行が真ん中に来る程度にとどめる
+  const margin = Math.max(5, Math.min(lineHeight * CURSOR_MARGIN_LINES, (view.scrollDOM.clientHeight - lineHeight) / 2));
+  const main = last.selection.main;
+  const range = main.empty ? main : EditorSelection.cursor(main.head, main.head > main.anchor ? -1 : 1);
+  return [...trs, last.update({ effects: EditorView.scrollIntoView(range, { yMargin: margin }) })];
+}
 
 // ---- チップ -----------------------------------------------------------------
 
@@ -225,7 +245,7 @@ class AtPopup {
     if (!this.items.length) return;
     this.selected = (this.selected + d + this.items.length) % this.items.length;
     this.render();
-    this.dom.querySelector(".at-item.selected")?.scrollIntoView({ block: "nearest" });
+    revealWithMargin(this.dom.querySelector(".at-item.selected"));
   }
 
   setKind(letter: string | null) {
@@ -486,7 +506,7 @@ class HistoryPopup {
     if (!this.items.length) return;
     this.selected = (this.selected + d + this.items.length) % this.items.length;
     this.render();
-    this.dom.querySelector(".at-item.selected")?.scrollIntoView({ block: "nearest" });
+    revealWithMargin(this.dom.querySelector(".at-item.selected"));
   }
 
   cycleKind(d: number) {
@@ -751,7 +771,11 @@ export function createEditor(parent: HTMLElement, opts: EditorOptions): DraftEdi
     }),
     EditorView.contentAttributes.of({ "aria-label": "プロンプト本文" }),
   ];
-  const view = new EditorView({ parent, state: EditorState.create({ doc: "", extensions: extensions() }) });
+  const view = new EditorView({
+    parent,
+    state: EditorState.create({ doc: "", extensions: extensions() }),
+    dispatchTransactions: (trs, view) => view.update(withCursorMargin(trs, view)),
+  });
   return {
     view,
     setDoc(text) {
