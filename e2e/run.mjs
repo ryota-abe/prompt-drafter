@@ -320,6 +320,29 @@ await test("表示設定をキャンセルすると元のフォントと文字�
   assert.equal(await editorSize(page), "14px");
 });
 
+const editorLineHeight = (page) => page.evaluate(() => getComputedStyle(document.querySelector("#editor .cm-scroller")).lineHeight);
+
+await test("表示設定でエディタの行の高さを変える", async (page) => {
+  // 既定は文字サイズの 2 倍
+  assert.equal(await editorLineHeight(page), "28px");
+  await openDisplay(page);
+  assert.equal(await page.inputValue("#editor-line-height"), "2");
+  await page.selectOption("#editor-line-height", "1.6");
+  // 選んだ時点でエディタとプレビューにも反映する
+  assert.equal(await editorLineHeight(page), "22.4px");
+  assert.equal(await page.evaluate(() => getComputedStyle(document.querySelector("#font-preview")).lineHeight), "22.4px");
+  await page.click("#display button[type=submit]");
+  await page.waitForSelector("#display", { state: "hidden" });
+  assert.equal(await editorLineHeight(page), "22.4px");
+  await openDisplay(page);
+  assert.equal(await page.inputValue("#editor-line-height"), "1.6");
+  // キャンセルすると保存した値に戻す
+  await page.selectOption("#editor-line-height", "2.4");
+  await page.keyboard.press("Escape");
+  await page.waitForSelector("#display", { state: "hidden" });
+  await page.waitForFunction(() => getComputedStyle(document.querySelector("#editor .cm-scroller")).lineHeight === "22.4px", null, { timeout: 2000 });
+});
+
 await test("データを書き出し、別の PC で書いた断片を読み込む", async (page) => {
   await page.click("#ws-button");
   await page.click("#export-data");
