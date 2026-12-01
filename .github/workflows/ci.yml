@@ -46,13 +46,25 @@ jobs:
       - run: cargo test --workspace
       - name: インストーラーを作る
         run: npx tauri build
+      - name: 更新スクリプトの構文を確かめる（Windows PowerShell 5.1）
+        shell: powershell
+        run: |
+          $errors = $null
+          [System.Management.Automation.Language.Parser]::ParseFile("$PWD/src-tauri/portable/update.ps1", [ref]$null, [ref]$errors) | Out-Null
+          if ($errors) { $errors | ForEach-Object { Write-Error $_.ToString() }; exit 1 }
       - name: ポータブル版の ZIP を作る
         shell: pwsh
         run: |
           $dir = "portable/prompt-drafter"
           New-Item -ItemType Directory -Force -Path $dir | Out-Null
           Copy-Item target/release/prompt-drafter.exe $dir/
-          Copy-Item src-tauri/portable.txt $dir/
+          Copy-Item src-tauri/portable/* $dir/
+          # update.ps1 が手元の版と最新の成果物を比べるのに使う
+          @(
+            "commit=$env:GITHUB_SHA"
+            "run=$env:GITHUB_RUN_NUMBER"
+            "built=$((Get-Date).ToUniversalTime().ToString('yyyy-MM-dd HH:mm')) UTC"
+          ) | Set-Content -Encoding utf8 $dir/version.txt
           Compress-Archive -Path $dir -DestinationPath portable/prompt-drafter-portable.zip
       - uses: actions/upload-artifact@v4
         with:

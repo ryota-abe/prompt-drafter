@@ -89,6 +89,27 @@ PC に入っていないフォント（ポータブル版を別の PC に持っ�
 - フォルダーごと別の PC にコピーすれば同じ状態で使える。ただしワークスペースに登録したローカルの
   リポジトリのパスは PC ごとに違うことがあるので、その場合は登録し直す。
 
+### ポータブル版を最新にする
+
+ZIP に入っている `update.cmd` をダブルクリックする（PowerShell からは `.\update.ps1`）。
+main ブランチの CI が作った最新の `prompt-drafter-portable` を取ってきて、`prompt-drafter.exe` を置き換える。
+
+- 手元の版は ZIP に入っている `version.txt`（コミットの SHA）で見分け、同じなら何もしない。入れ直すなら `-Force`。
+- ツールが起動していれば、確認してから終了し、更新後に起動し直す（`-Yes` で確認を省く）。
+- `data\` と `portable.txt` には触らない。1 つ前の exe を `prompt-drafter.exe.old` として残すので、
+  戻したいときはツールを終了してから名前を戻す。
+- リポジトリが非公開なので GitHub のトークンが要る。次の順に探す。
+  1. `-Token` 引数
+  2. 環境変数 `PROMPT_DRAFTER_TOKEN`、`GITHUB_TOKEN`、`GH_TOKEN`
+  3. GitHub CLI（`gh auth login` 済みなら `gh auth token`）
+
+  自分で作るなら fine-grained personal access token で、このリポジトリだけに「Actions: Read-only」を付ける。
+- 別のブランチの成果物を試すときは `-Branch ブランチ名`。
+- CI の成果物は 90 日で消えるので、それより長く main に変更がないと取れなくなる。
+
+`update.cmd` が入っていない古い ZIP を使っているときは、一度だけ新しい ZIP を手で取ってきて、
+`prompt-drafter.exe`、`update.ps1`、`update.cmd`、`version.txt` を上書きする。
+
 ## 構成
 
 ```
@@ -105,6 +126,7 @@ crates/drafter-os     OS 連携のトレイト（Platform）と実装
   lib.rs              トレイトと DummyPlatform（Linux での開発・テスト用）
   windows_impl.rs     前面ウィンドウの取得、フォーカスを戻して Ctrl+V、クリップボード履歴（WinRT）
 src-tauri             Tauri 本体：コマンド、ホットキー、トレイ、定期取得
+  portable/           ポータブル版の ZIP に入れるもの（portable.txt、更新スクリプト update.ps1／update.cmd）
 ui                    TypeScript + CodeMirror 6 の画面（Tauri の外ではモックのバックエンドで動く）
   src/graph.ts        @c のツリーのレーン割り当てと SVG
   src/suggest.ts      過去の入力（断片、クリップボード履歴）からの補完の検索と並べ方
