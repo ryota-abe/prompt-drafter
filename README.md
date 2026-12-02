@@ -22,6 +22,10 @@ AI に送る前のプロンプトを、Git の参照（ブランチ、コミッ�
    Git のコミットメッセージと同じく、本文の1行目（空行は飛ばす）をタイトルとして一覧に出す。
    1行目も本文の一部として送信する。参照1つだけの断片は、コミットの件名やファイルのパスをタイトルにする。
 3. **呼び出し元への貼り付け**：`Ctrl+Enter` で送信してアーカイブ、`Ctrl+Shift+Enter` で残して送信。
+   - ホットキーで呼び出したとき、呼び出し元のテキスト欄に書きかけの文字列があれば、それを取り込んだ新しい断片を
+     呼び出し元と同じカーソル位置で開く（空なら空の新しい断片）。送るときは書き足した分だけを貼る。
+     取り込んだ部分を直したときなどは確認を出し、全体を置き換えて送るか、クリップボードにコピーするかを選ぶ。
+     ターミナルからは取り込まない（詳しくは `docs/caller-import.md`）。
 4. **ワークスペース**：複数のリポジトリと追加のスキルディレクトリを束ねる。`.code-workspace` から取り込める。
    前面ウィンドウのタイトルが登録済みのリポジトリ名と一致したときだけ自動で切り替える。
 5. **blob なしクローンと定期取得**：登録したリポジトリを `git clone --bare --filter=blob:none` でアプリの
@@ -104,6 +108,7 @@ crates/drafter-core   OS にも UI にも依存しない中核（Linux でテス
   token.rs            本文中の参照トークン  @[auth.ts](f://web/src/lib/auth.ts)
   store.rs            断片・ワークスペース・送信履歴（SQLite）
   backup.rs           データの書き出しと読み込み（JSON、統合）
+  caller.rs           呼び出し元の入力の取り込みと、送信時の差分
   workspace.rs        ワークスペース、.code-workspace の取り込み、ウィンドウタイトルからの判定
   git.rs              blob なしベアクローン、fetch、索引（ブランチ／コミット／ファイル）
   skills.rs           スキルとスラッシュコマンドの走査
@@ -113,7 +118,7 @@ crates/drafter-os     OS 連携のトレイト（Platform）と実装
   lib.rs              トレイトと DummyPlatform（Linux での開発・テスト用）
   popover.rs          小窓を呼び出し元の入力欄のそばに出す位置の計算（画面の端と入力欄を避ける）
   windows_impl.rs     前面ウィンドウの取得、フォーカスを戻して Ctrl+V、クリップボード履歴（WinRT）、
-                      入力欄とキャレットの位置（UI Automation、GetGUIThreadInfo）
+                      入力欄とキャレットの位置と中身（UI Automation、GetGUIThreadInfo）
 src-tauri             Tauri 本体：コマンド、ホットキー、トレイ、定期取得
 ui                    TypeScript + CodeMirror 6 の画面（Tauri の外ではモックのバックエンドで動く）
   src/graph.ts        @c のツリーのレーン割り当てと SVG

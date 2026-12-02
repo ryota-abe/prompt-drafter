@@ -1,10 +1,12 @@
 //! 断片・ワークスペース・送信履歴の保存（SQLite）。
 
+use crate::caller::Origin;
 use crate::now_ms;
 use crate::workspace::Workspace;
 use anyhow::{anyhow, Result};
 use rusqlite::{params, Connection, OptionalExtension, Row};
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::path::Path;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -137,6 +139,13 @@ impl Store {
     fn init(conn: Connection) -> Result<Self> {
         conn.pragma_update(None, "journal_mode", "WAL").ok();
         conn.execute_batch(SCHEMA)?;
+        // 以前の版の DB には取り込み元の列がない
+        let has_origin = conn
+            .prepare("SELECT 1 FROM pragma_table_info('fragments') WHERE name = 'origin'")?
+            .exists([])?;
+        if !has_origin {
+            conn.execute_batch("ALTER TABLE fragments ADD COLUMN origin TEXT")?;
+        }
         Ok(Self { conn })
     }
 
@@ -288,9 +297,45 @@ impl Store {
         Ok(())
     }
 
+    // ---- 取り込み元 -------------------------------------------------------
+    // 呼び出し元の入力欄から取り込んだ断片の、取り込み元（docs/caller-import.md）。
+    // 送信したら消す。「データを書き出す」には含めない（FRAGMENT_COLS に入れない）。
+
+    pub fn set_origin(&self, id: &str, origin: Option<&Origin>) -> Result<()> {
+        let json = origin.map(serde_json::to_string).transpose()?;
+        self.conn.execute("UPDATE fragments SET origin = ?2 WHERE id = ?1", params![id, json])?;
+        Ok(())
+    }
+
+    pub fn origin(&self, id: &str) -> Result<Option<Origin>> {
+        let json: Option<String> = self
+            .conn
+            .query_row("SELECT origin FROM fragments WHERE id = ?1", [id], |r| r.get(0))
+            .optional()?
+            .flatten();
+        // 読めないものは取り込み元がないものとして扱う
+        Ok(json.and_then(|j| serde_json::from_str(&j).ok()))
+    }
+
+    /// ワークスペースの断片の取り込み元（断片の ID → 取り込み元）。
+    pub fn origins(&self, workspace_id: &str) -> Result<HashMap<String, Origin>> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT id, origin FROM fragments WHERE workspace_id = ?1 AND origin IS NOT NULL")?;
+        let rows = stmt.query_map([workspace_id], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
+        let mut out = HashMap::new();
+        for row in rows {
+            let (id, json) = row?;
+            if let Ok(o) = serde_json::from_str(&json) {
+                out.insert(id, o);
+            }
+        }
+        Ok(out)
+    }
+
     // ---- 送信 -------------------------------------------------------------
 
-    /// 送信を記録する。`archive` が真なら断片をアーカイブする。
+    /// 送信を記録する。`archive` が真なら断片をアーカイブする。取り込み元との対応は切る。
     pub fn record_send(&self, id: &str, destination: &str, text: &str, archive: bool) -> Result<Fragment> {
         let f = self.get_fragment(id)?;
         let now = now_ms();
@@ -300,7 +345,7 @@ impl Store {
         )?;
         let status = if archive { Status::Archived } else { f.status };
         self.conn.execute(
-            "UPDATE fragments SET last_sent_at = ?2, last_sent_to = ?3, last_used_at = ?2, status = ?4 WHERE id = ?1",
+            "UPDATE fragments SET last_sent_at = ?2, last_sent_to = ?3, last_used_at = ?2, status = ?4, origin = NULL WHERE id = ?1",
             params![id, now, destination, status.as_str()],
         )?;
         self.get_fragment(id)
@@ -371,6 +416,50 @@ mod tests {
         let dup = s.duplicate(&b.id).unwrap();
         assert_eq!(dup.status, Status::Active);
         assert_eq!(dup.body, "本文B");
+    }
+
+    #[test]
+    fn origin_is_kept_until_sent() {
+        use crate::caller::InputSnapshot;
+        let s = Store::open_in_memory().unwrap();
+        let f = s.create_fragment("ws", "fix the bug").unwrap();
+        s.create_fragment("ws", "other").unwrap();
+        assert_eq!(s.origin(&f.id).unwrap(), None);
+        let o = Origin { window: 42, app: "msedge".into(), input: InputSnapshot::new("fix the bug", "", "") };
+        s.set_origin(&f.id, Some(&o)).unwrap();
+        assert_eq!(s.origin(&f.id).unwrap(), Some(o.clone()));
+        let all = s.origins("ws").unwrap();
+        assert_eq!(all.len(), 1);
+        assert_eq!(all[&f.id], o);
+        // 本文を変えても残る
+        s.update_body(&f.id, "fix the bug now").unwrap();
+        assert_eq!(s.origin(&f.id).unwrap(), Some(o));
+        // 残して送信しても切る
+        s.record_send(&f.id, "Edge", "fix the bug now", false).unwrap();
+        assert_eq!(s.origin(&f.id).unwrap(), None);
+        assert!(s.origins("ws").unwrap().is_empty());
+    }
+
+    /// 取り込み元の列がない以前の DB を開くと列を足す。
+    #[test]
+    fn adds_origin_column_to_old_db() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("old.sqlite3");
+        {
+            let conn = Connection::open(&path).unwrap();
+            conn.execute_batch(SCHEMA).unwrap();
+            conn.execute(
+                &format!("INSERT INTO fragments({FRAGMENT_COLS}) VALUES ('a', 'ws', '本文', 'active', 0, 1, 1, NULL, NULL, NULL)"),
+                [],
+            )
+            .unwrap();
+        }
+        let s = Store::open(&path).unwrap();
+        assert_eq!(s.get_fragment("a").unwrap().body, "本文");
+        assert_eq!(s.origin("a").unwrap(), None);
+        // 2 回目に開いても足そうとしない
+        drop(s);
+        Store::open(&path).unwrap();
     }
 
     #[test]

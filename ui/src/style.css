@@ -883,6 +883,14 @@ dialog label {
   font-size: 12px;
   font-weight: 700;
 }
+.confirm-message {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.6;
+}
+dialog p.hint {
+  margin: 0;
+}
 .hint {
   font-weight: 400;
   color: var(--muted);

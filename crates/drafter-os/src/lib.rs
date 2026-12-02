@@ -1,4 +1,4 @@
-//! OS 連携（前面ウィンドウの取得、呼び出し元への貼り付け、クリップボード履歴）。
+//! OS 連携（前面ウィンドウの取得、呼び出し元への貼り付け、クリップボード履歴、呼び出し元の入力欄の中身）。
 //!
 //! アプリ本体は [`Platform`] トレイトだけを使う。Windows では [`windows_impl`] の
 //! 実装を、それ以外（クラウドの Linux 環境での開発・テスト）では
@@ -13,7 +13,7 @@ pub use popover::{place_popover, CallerAnchor, Rect};
 
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 #[cfg(windows)]
 pub mod windows_impl;
@@ -43,6 +43,37 @@ impl TargetWindow {
         };
         app
     }
+
+    /// ターミナル。画面のバッファしか読めず入力欄を切り出せないので、入力欄の中身を読まない。
+    pub fn is_terminal(&self) -> bool {
+        const TERMINALS: &[&str] = &[
+            "windowsterminal", "wt", "openconsole", "conhost", "cmd", "powershell", "pwsh", "wezterm-gui",
+            "alacritty", "mintty", "kitty", "tabby", "hyper", "conemu", "conemu64", "fluentterminal",
+        ];
+        TERMINALS.contains(&self.app.to_lowercase().as_str())
+    }
+
+    /// `Ctrl+A` で入力欄の中だけが選ばれると分かっているアプリ（入力欄を丸ごと置き換えて送れる）。
+    pub fn select_all_selects_field(&self) -> bool {
+        matches!(self.app.to_lowercase().as_str(), "msedge" | "chrome" | "firefox" | "code" | "cursor")
+    }
+}
+
+/// 呼び出し元の入力欄の中身。キャレットの前、選択範囲、キャレットの後に分ける。
+/// キャレットが分からないときは全部を `before` に入れる（末尾にあるものとする）。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CallerInput {
+    pub before: String,
+    pub selected: String,
+    pub after: String,
+}
+
+/// ホットキーで呼び出したときに調べる、呼び出し元の入力欄の位置と中身。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct CallerContext {
+    pub anchor: CallerAnchor,
+    /// フォーカスのある編集できるテキスト欄の中身。テキスト欄でない、分からない、ターミナルなら `None`
+    pub input: Option<CallerInput>,
 }
 
 pub trait Platform: Send + Sync {
@@ -50,8 +81,17 @@ pub trait Platform: Send + Sync {
     fn foreground_window(&self) -> Option<TargetWindow>;
 
     /// `text` をクリップボードに入れ、`target` にフォーカスを戻して Ctrl+V を送る。
+    /// `select_all` なら Ctrl+V の前に Ctrl+A を送る（入力欄を丸ごと置き換える）。
     /// 呼び出し側はこの前に自分のウィンドウを隠しておくこと。
-    fn paste_into(&self, target: &TargetWindow, text: &str) -> Result<()>;
+    fn paste_into(&self, target: &TargetWindow, text: &str, select_all: bool) -> Result<()>;
+
+    /// `target` にフォーカスを戻すだけ（貼り付ける前に入力欄を読み直すため）。
+    fn focus_window(&self, _target: &TargetWindow) -> Result<()> {
+        Ok(())
+    }
+
+    /// `text` をクリップボードに入れるだけ。
+    fn copy_text(&self, text: &str) -> Result<()>;
 
     /// Windows のクリップボード履歴（新しい順のテキストのみ）。
     /// 利用者が履歴を有効にしていて、アプリにフォーカスがあるときだけ読める。
@@ -62,14 +102,37 @@ pub trait Platform: Send + Sync {
     fn caller_anchor(&self, _target: &TargetWindow) -> CallerAnchor {
         CallerAnchor::default()
     }
+
+    /// 呼び出し元でフォーカスのある、編集できるテキスト欄の中身。
+    /// テキスト欄でない、分からない、ターミナル、パスワード欄なら `None`。
+    /// 相手のアプリに問い合わせるので待たされることがある（UI スレッドからは呼ばないこと）。
+    fn caller_input(&self, _target: &TargetWindow) -> Option<CallerInput> {
+        None
+    }
+
+    /// 入力欄の位置と中身をまとめて調べる。
+    fn caller_context(&self, target: &TargetWindow) -> CallerContext {
+        CallerContext { anchor: self.caller_anchor(target), input: self.caller_input(target) }
+    }
+}
+
+/// 貼り付けた内容（[`DummyPlatform`] が記録する）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Pasted {
+    pub target: TargetWindow,
+    pub text: String,
+    pub select_all: bool,
 }
 
 /// 何もしない実装。貼り付けた内容を記録するので、テストで送信の流れを確かめられる。
 #[derive(Default)]
 pub struct DummyPlatform {
     pub foreground: Mutex<Option<TargetWindow>>,
-    pub pasted: Mutex<Vec<(TargetWindow, String)>>,
+    pub pasted: Mutex<Vec<Pasted>>,
+    pub copied: Mutex<Vec<String>>,
     pub history: Mutex<Vec<String>>,
+    /// 呼び出し元の入力欄の中身（`caller_input` が返す）
+    pub input: Mutex<Option<CallerInput>>,
 }
 
 impl DummyPlatform {
@@ -85,13 +148,50 @@ impl Platform for DummyPlatform {
         self.foreground.lock().unwrap().clone()
     }
 
-    fn paste_into(&self, target: &TargetWindow, text: &str) -> Result<()> {
-        self.pasted.lock().unwrap().push((target.clone(), text.to_string()));
+    fn paste_into(&self, target: &TargetWindow, text: &str, select_all: bool) -> Result<()> {
+        self.pasted.lock().unwrap().push(Pasted { target: target.clone(), text: text.to_string(), select_all });
         Ok(())
+    }
+
+    fn copy_text(&self, text: &str) -> Result<()> {
+        self.copied.lock().unwrap().push(text.to_string());
+        Ok(())
+    }
+
+    fn caller_input(&self, _target: &TargetWindow) -> Option<CallerInput> {
+        self.input.lock().unwrap().clone()
     }
 
     fn clipboard_history(&self, limit: usize) -> Vec<String> {
         self.history.lock().unwrap().iter().take(limit).cloned().collect()
+    }
+}
+
+/// 共有した実装（テストで、アプリに渡した [`DummyPlatform`] の記録を読むため）。
+impl<P: Platform + ?Sized> Platform for Arc<P> {
+    fn foreground_window(&self) -> Option<TargetWindow> {
+        (**self).foreground_window()
+    }
+    fn paste_into(&self, target: &TargetWindow, text: &str, select_all: bool) -> Result<()> {
+        (**self).paste_into(target, text, select_all)
+    }
+    fn focus_window(&self, target: &TargetWindow) -> Result<()> {
+        (**self).focus_window(target)
+    }
+    fn copy_text(&self, text: &str) -> Result<()> {
+        (**self).copy_text(text)
+    }
+    fn clipboard_history(&self, limit: usize) -> Vec<String> {
+        (**self).clipboard_history(limit)
+    }
+    fn caller_anchor(&self, target: &TargetWindow) -> CallerAnchor {
+        (**self).caller_anchor(target)
+    }
+    fn caller_input(&self, target: &TargetWindow) -> Option<CallerInput> {
+        (**self).caller_input(target)
+    }
+    fn caller_context(&self, target: &TargetWindow) -> CallerContext {
+        (**self).caller_context(target)
     }
 }
 
@@ -120,9 +220,21 @@ mod tests {
         let t = TargetWindow { handle: 1, title: "x - Cursor".into(), app: "Cursor".into() };
         let p = DummyPlatform::with_foreground(t.clone());
         assert_eq!(p.foreground_window(), Some(t.clone()));
-        p.paste_into(&t, "hello").unwrap();
-        assert_eq!(p.pasted.lock().unwrap()[0].1, "hello");
+        p.paste_into(&t, "hello", false).unwrap();
+        assert_eq!(p.pasted.lock().unwrap()[0].text, "hello");
         assert_eq!(t.display_name(), "Cursor");
         assert_eq!(TargetWindow { app: "WindowsTerminal".into(), ..t }.display_name(), "ターミナル");
+    }
+
+    #[test]
+    fn classifies_apps() {
+        let app = |a: &str| TargetWindow { handle: 1, title: String::new(), app: a.into() };
+        assert!(app("WindowsTerminal").is_terminal());
+        assert!(app("pwsh").is_terminal());
+        assert!(!app("Cursor").is_terminal());
+        assert!(app("msedge").select_all_selects_field());
+        assert!(app("Cursor").select_all_selects_field());
+        assert!(!app("WindowsTerminal").select_all_selects_field());
+        assert!(!app("notepad").select_all_selects_field());
     }
 }

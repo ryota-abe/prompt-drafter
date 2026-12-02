@@ -637,6 +637,8 @@ export interface DraftEditor {
   setDoc(text: string): void;
   getDoc(): string;
   getSelection(): string;
+  /** カーソル（head）と選択範囲の始まり（anchor）を置く */
+  setSelection(anchor: number, head?: number): void;
   focus(): void;
   popupOpen(): boolean;
   closePopup(): void;
@@ -786,6 +788,11 @@ export function createEditor(parent: HTMLElement, opts: EditorOptions): DraftEdi
     getSelection() {
       const s = view.state.selection.main;
       return view.state.doc.sliceString(s.from, s.to);
+    },
+    setSelection(anchor, head = anchor) {
+      const len = view.state.doc.length;
+      const clamp = (n: number) => Math.max(0, Math.min(len, n));
+      view.dispatch({ selection: { anchor: clamp(anchor), head: clamp(head) }, scrollIntoView: true });
     },
     focus: () => view.focus(),
     popupOpen: () => !!popupRef?.open || histOpen(),
