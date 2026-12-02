@@ -216,6 +216,17 @@ await test("Ctrl+P で断片を検索して開く", async (page) => {
   assert.equal(await selectedTitle(page), "決済Webhookの再送設計");
 });
 
+await test("Ctrl+P の一覧も2段で、短い断片の2段目は日時だけを出す", async (page) => {
+  await page.click(".cm-content");
+  await page.keyboard.press("Control+p");
+  await page.waitForSelector("#switch-input:focus");
+  const long = page.locator(".switch-main.long").first();
+  assert.ok((await long.locator(".row-preview").textContent()).includes(" · "));
+  const meta = page.locator(".switch-main.short .row-preview").first();
+  assert.equal(await meta.locator("time").count(), 1);
+  assert.equal(await meta.textContent(), await meta.locator("time").textContent());
+});
+
 await test("Ctrl+P の「最近コピーしたもの」から断片を作る", async (page) => {
   await page.click(".cm-content");
   await page.keyboard.press("Control+p");

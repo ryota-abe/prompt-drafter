@@ -377,7 +377,8 @@ body.expanded #nav {
 .row-action[aria-pressed="true"] {
   color: var(--accent);
 }
-.row-main {
+.row-main,
+.switch-main {
   flex: 1;
   min-width: 0;
   border: none;
@@ -404,13 +405,16 @@ body.expanded #nav {
   overflow: hidden;
   text-overflow: ellipsis;
 }
-.row.selected .row-title {
+.row.selected .row-title,
+.switch-item.selected .row-title {
   font-weight: 500;
 }
-.row-main.short .row-title {
+.row-main.short .row-title,
+.switch-main.short .row-title {
   color: var(--text-2);
 }
-.row-main.short .row-title:first-child {
+.row-main.short .row-title:first-child,
+.switch-main.short .row-title:first-child {
   color: var(--text);
 }
 .row-preview {
@@ -828,13 +832,9 @@ body.expanded #editor .cm-content {
 .switch-item.selected {
   background: var(--chip-bg);
 }
-.switch-label {
-  white-space: nowrap;
+.switch-main {
+  padding: 0;
 }
-.switch-item.selected .switch-label {
-  font-weight: 500;
-}
-.switch-sub,
 .clip-text {
   flex: 1;
   min-width: 0;

@@ -487,12 +487,7 @@ function render() {
 
 interface SwitchItem {
   section: string;
-  label: string;
-  sub: string;
-  /** sub の先頭に出す日時（ミリ秒） */
-  time?: number;
-  mono?: string;
-  fragmentId?: string;
+  fragment?: Fragment;
   clip?: string;
 }
 
@@ -529,22 +524,11 @@ function matches(q: string, ...texts: string[]) {
 function switchItems(): SwitchItem[] {
   const q = switcher.query;
   const items: SwitchItem[] = [];
-  const toItem = (section: string) => (f: Fragment): SwitchItem => {
-    const lead = isShort(f) ? leadToken(f) : null;
-    const rest = lead ? renderLabels(f.body.trim().slice(lead.to)).trim() : "";
-    return {
-      section,
-      label: !lead ? f.displayTitle : rest || (f.displayTitle === lead.token.label ? "" : f.displayTitle),
-      mono: lead?.token.label,
-      sub: isShort(f) ? "" : ` · ${previewText(f)}`,
-      time: isShort(f) ? undefined : f.updatedAt,
-      fragmentId: f.id,
-    };
-  };
+  const toItem = (section: string) => (f: Fragment): SwitchItem => ({ section, fragment: f });
   const fits = (f: Fragment) => matches(q, f.displayTitle, renderLabels(f.body));
   if (switcher.filter === "active") {
     for (const c of switcher.clips.filter((c) => matches(q, c)).slice(0, 3)) {
-      items.push({ section: "最近コピーしたもの", label: c.replace(/\s+/g, " ").trim(), sub: "", clip: c });
+      items.push({ section: "最近コピーしたもの", clip: c });
     }
     const active = ui.fragments.filter((f) => f.status === "active" && fits(f));
     items.push(...active.filter((f) => f.pinned).map(toItem("ピン留め")));
@@ -614,12 +598,10 @@ function renderSwitcher() {
             openSwitchItem();
           },
         },
-        [
-          it.mono ? h("span", { class: "mono lead" }, it.mono) : null,
-          h("span", { class: it.clip ? "mono clip-text" : "switch-label" }, it.label),
-          it.sub ? h("span", { class: "switch-sub" }, [it.time ? timeEl(it.time) : null, it.sub]) : null,
-          it.clip ? h("span", { class: "switch-action" }, "断片にする") : null,
-        ],
+        it.fragment
+          ? // 断片は横の一覧と同じ2段（1段目にタイトル、2段目に日時と本文の続き）
+            [h("span", { class: "switch-main" + (isShort(it.fragment) ? " short" : " long") }, rowContent(it.fragment))]
+          : [h("span", { class: "mono clip-text" }, it.clip!.replace(/\s+/g, " ").trim()), h("span", { class: "switch-action" }, "断片にする")],
       ),
     );
   });
@@ -633,9 +615,9 @@ async function openSwitchItem() {
   closeSwitcher(false);
   if (it.clip) {
     await newFragment(it.clip, true);
-  } else if (it.fragmentId) {
+  } else if (it.fragment) {
     ui.filter = switcher.filter;
-    await selectFragment(it.fragmentId);
+    await selectFragment(it.fragment.id);
   }
 }
 
@@ -650,7 +632,7 @@ function switcherKey(e: KeyboardEvent) {
   } else if (k === "Enter" && e.ctrlKey) {
     const it = switcher.items[switcher.selected];
     closeSwitcher(false);
-    if (it?.fragmentId) send(e.shiftKey, it.fragmentId);
+    if (it?.fragment) send(e.shiftKey, it.fragment.id);
   } else if (k === "Enter") openSwitchItem();
   else if ((k === "n" || k === "N") && e.ctrlKey) {
     closeSwitcher(false);
