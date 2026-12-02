@@ -1,6 +1,6 @@
 //! Windows の実装。
 
-use crate::{CallerAnchor, Platform, Rect, TargetWindow};
+use crate::{CallerAnchor, CallerContext, CallerInput, Platform, Rect, TargetWindow};
 use anyhow::{anyhow, bail, Result};
 use std::time::Duration;
 use windows::core::PWSTR;
@@ -17,12 +17,13 @@ use windows::Win32::System::Threading::{
     PROCESS_QUERY_LIMITED_INFORMATION,
 };
 use windows::Win32::UI::Accessibility::{
-    CUIAutomation, IUIAutomation, IUIAutomationTextPattern2, IUIAutomationTextRange, TextUnit_Character,
-    UIA_TextPattern2Id,
+    CUIAutomation, IUIAutomation, IUIAutomationElement, IUIAutomationTextPattern, IUIAutomationTextPattern2,
+    IUIAutomationTextRange, IUIAutomationValuePattern, TextPatternRangeEndpoint_End, TextPatternRangeEndpoint_Start,
+    TextUnit_Character, UIA_TextPattern2Id, UIA_TextPatternId, UIA_ValuePatternId,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYBD_EVENT_FLAGS, KEYEVENTF_KEYUP, VIRTUAL_KEY, VK_CONTROL,
-    VK_LWIN, VK_MENU, VK_RWIN, VK_SHIFT, VK_V,
+    VK_A, VK_LWIN, VK_MENU, VK_RWIN, VK_SHIFT, VK_V,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     BringWindowToTop, GetForegroundWindow, GetGUIThreadInfo, GetWindowRect, GetWindowTextLengthW, GetWindowTextW,
@@ -163,22 +164,23 @@ impl Platform for WindowsPlatform {
         }
     }
 
-    fn paste_into(&self, target: &TargetWindow, text: &str) -> Result<()> {
+    fn paste_into(&self, target: &TargetWindow, text: &str, select_all: bool) -> Result<()> {
         set_clipboard_text(text)?;
         let h = hwnd(target.handle);
         focus(h)?;
         std::thread::sleep(Duration::from_millis(60));
-        // Ctrl+Shift+Enter などで押されたままの修飾キーを離してから Ctrl+V
-        let inputs = [
+        // Ctrl+Shift+Enter などで押されたままの修飾キーを離してから（Ctrl+A して）Ctrl+V
+        let mut inputs = vec![
             key(VK_SHIFT, true),
             key(VK_MENU, true),
             key(VK_LWIN, true),
             key(VK_RWIN, true),
             key(VK_CONTROL, false),
-            key(VK_V, false),
-            key(VK_V, true),
-            key(VK_CONTROL, true),
         ];
+        if select_all {
+            inputs.extend([key(VK_A, false), key(VK_A, true)]);
+        }
+        inputs.extend([key(VK_V, false), key(VK_V, true), key(VK_CONTROL, true)]);
         let sent = unsafe { SendInput(&inputs, std::mem::size_of::<INPUT>() as i32) };
         if sent as usize != inputs.len() {
             bail!("キー入力を送れませんでした");
@@ -186,25 +188,49 @@ impl Platform for WindowsPlatform {
         Ok(())
     }
 
+    fn focus_window(&self, target: &TargetWindow) -> Result<()> {
+        focus(hwnd(target.handle))
+    }
+
+    fn copy_text(&self, text: &str) -> Result<()> {
+        set_clipboard_text(text)
+    }
+
     fn clipboard_history(&self, limit: usize) -> Vec<String> {
         clipboard_history(limit).unwrap_or_default()
     }
 
     fn caller_anchor(&self, target: &TargetWindow) -> CallerAnchor {
-        let h = hwnd(target.handle);
-        unsafe {
-            if !IsWindow(Some(h)).as_bool() {
-                return CallerAnchor::default();
-            }
-            let mut window = RECT::default();
-            let window = GetWindowRect(h, &mut window).ok().map(|_| rect(window));
-            let thread = GetWindowThreadProcessId(h, None);
-            let (field, uia_caret) = uia_focus();
-            // Win32 のエディットや Windows Terminal はシステムのキャレットを持つ。
-            // Chromium 系はたいてい持たないので UI Automation のキャレットを使う
-            let caret = gui_caret(thread).or(uia_caret);
-            CallerAnchor { field, caret, window }
+        caller_context(target, false).anchor
+    }
+
+    fn caller_input(&self, target: &TargetWindow) -> Option<CallerInput> {
+        if target.is_terminal() {
+            return None;
         }
+        uia_focus(true).2
+    }
+
+    fn caller_context(&self, target: &TargetWindow) -> CallerContext {
+        caller_context(target, !target.is_terminal())
+    }
+}
+
+/// 入力欄の位置と、`read_input` なら中身も、UI Automation の 1 回の問い合わせで調べる。
+fn caller_context(target: &TargetWindow, read_input: bool) -> CallerContext {
+    let h = hwnd(target.handle);
+    unsafe {
+        if !IsWindow(Some(h)).as_bool() {
+            return CallerContext::default();
+        }
+        let mut window = RECT::default();
+        let window = GetWindowRect(h, &mut window).ok().map(|_| rect(window));
+        let thread = GetWindowThreadProcessId(h, None);
+        let (field, uia_caret, input) = uia_focus(read_input);
+        // Win32 のエディットや Windows Terminal はシステムのキャレットを持つ。
+        // Chromium 系はたいてい持たないので UI Automation のキャレットを使う
+        let caret = gui_caret(thread).or(uia_caret);
+        CallerContext { anchor: CallerAnchor { field, caret, window }, input }
     }
 }
 
@@ -232,13 +258,14 @@ unsafe fn gui_caret(thread: u32) -> Option<Rect> {
 }
 
 /// UI Automation でフォーカスのある要素の外枠と、そのキャレットの位置を取る。
+/// `read_input` なら、編集できるテキスト欄の中身も読む。
 /// COM の初期化はこの関数の中で済ませるので、どのスレッドから呼んでもよい
 /// （ただし相手のアプリが応答しないと待たされるので、UI スレッドからは呼ばないこと）。
-fn uia_focus() -> (Option<Rect>, Option<Rect>) {
+fn uia_focus(read_input: bool) -> (Option<Rect>, Option<Rect>, Option<CallerInput>) {
     unsafe {
         let initialized = CoInitializeEx(None, COINIT_MULTITHREADED).is_ok();
         // COM のオブジェクトは CoUninitialize の前に手放す
-        let result = (|| -> Option<(Option<Rect>, Option<Rect>)> {
+        let result = (|| -> Option<(Option<Rect>, Option<Rect>, Option<CallerInput>)> {
             let uia: IUIAutomation = CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER).ok()?;
             let element = uia.GetFocusedElement().ok()?;
             let field = element.CurrentBoundingRectangle().ok().map(rect);
@@ -246,13 +273,63 @@ fn uia_focus() -> (Option<Rect>, Option<Rect>) {
                 .GetCurrentPatternAs::<IUIAutomationTextPattern2>(UIA_TextPattern2Id)
                 .ok()
                 .and_then(|p| uia_caret(&p));
-            Some((field, caret))
+            let input = if read_input { read_field(&element) } else { None };
+            Some((field, caret, input))
         })();
         if initialized {
             CoUninitialize();
         }
         result.unwrap_or_default()
     }
+}
+
+/// 読む文字数の上限（UTF-16 の単位）。取り込める上限（1 万文字）を超えたと分かれば足りる
+const READ_LIMIT: i32 = 20_002;
+
+/// 編集できるテキスト欄の中身。テキスト欄でない、読み取り専用、パスワード欄、
+/// VS Code・Cursor の統合ターミナル（xterm.js）なら `None`。
+unsafe fn read_field(element: &IUIAutomationElement) -> Option<CallerInput> {
+    if element.CurrentIsPassword().ok()?.as_bool() {
+        return None;
+    }
+    let class = element.CurrentClassName().map(|c| c.to_string()).unwrap_or_default();
+    if class.contains("xterm-helper-textarea") {
+        return None;
+    }
+    // 編集できる欄は ValuePattern を持ち、読み取り専用でない（Web ページの本文などは読み取り専用）
+    let value: IUIAutomationValuePattern = element.GetCurrentPatternAs(UIA_ValuePatternId).ok()?;
+    if value.CurrentIsReadOnly().ok()?.as_bool() {
+        return None;
+    }
+    if let Ok(text) = element.GetCurrentPatternAs::<IUIAutomationTextPattern>(UIA_TextPatternId) {
+        if let Some(input) = read_text_pattern(&text) {
+            return Some(input);
+        }
+    }
+    // TextPattern がない欄（1 行の input など）はキャレットが分からないので末尾にあるものとする
+    let all = value.CurrentValue().ok()?.to_string();
+    Some(CallerInput { before: all, ..Default::default() })
+}
+
+/// TextPattern から中身とキャレット（選択範囲）を読む。
+unsafe fn read_text_pattern(pattern: &IUIAutomationTextPattern) -> Option<CallerInput> {
+    let doc = pattern.DocumentRange().ok()?;
+    let all = doc.GetText(READ_LIMIT).ok()?.to_string();
+    let split = (|| -> Option<CallerInput> {
+        let selection = pattern.GetSelection().ok()?;
+        if selection.Length().ok()? < 1 {
+            return None;
+        }
+        let sel = selection.GetElement(0).ok()?;
+        let head = doc.Clone().ok()?;
+        head.MoveEndpointByRange(TextPatternRangeEndpoint_End, &sel, TextPatternRangeEndpoint_Start).ok()?;
+        let before = head.GetText(READ_LIMIT).ok()?.to_string();
+        let selected = sel.GetText(READ_LIMIT).ok()?.to_string();
+        // 前・選択範囲・後をつなげたものが全文と一致するときだけキャレットの位置を信じる
+        let rest = all.strip_prefix(&before)?.strip_prefix(&selected)?;
+        Some(CallerInput { after: rest.to_string(), before, selected })
+    })();
+    Some(split.unwrap_or(CallerInput { before: all, ..Default::default() }))
 }
 
 unsafe fn uia_caret(pattern: &IUIAutomationTextPattern2) -> Option<Rect> {

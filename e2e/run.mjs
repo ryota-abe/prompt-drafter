@@ -550,6 +550,120 @@ await test("一覧の上下キーでも端に着く前にスクロールする",
   }
 });
 
+// ---- 呼び出し元の入力の取り込み（docs/caller-import.md） ----
+
+/** ホットキーで呼び出したことにする。input は呼び出し元のテキスト欄の中身（テキスト欄でなければ null） */
+async function summon(page, input) {
+  await page.evaluate((i) => window.__mockSummon(i), input);
+  await page.waitForTimeout(200);
+}
+const rows = (page) => page.locator("#nav .row").count();
+const sends = (page) => page.evaluate(() => window.__mockSent);
+const field = (before, selected = "", after = "") => ({ before, selected, after });
+
+await test("呼び出し元の入力を取り込み、キャレットの位置から続きを書いて差分だけを送る", async (page) => {
+  const n = await rows(page);
+  await summon(page, field("fix the ", "", " bug\r\n"));
+  assert.equal(await text(page), "fix the  bug");
+  assert.equal(await rows(page), n + 1);
+  await page.keyboard.type("login");
+  assert.equal(await text(page), "fix the login bug");
+  await page.keyboard.press("Control+Enter");
+  await page.waitForSelector(".toast");
+  assert.deepEqual(await sends(page), [{ text: "login", keep: false, selectAll: false }]);
+});
+
+await test("選択範囲があれば選んだ状態で開き、打つと置き換わる", async (page) => {
+  await summon(page, field("use ", "npm", " to build"));
+  await page.keyboard.type("pnpm");
+  assert.equal(await text(page), "use pnpm to build");
+  await page.keyboard.press("Control+Shift+Enter");
+  await page.waitForSelector(".toast");
+  assert.deepEqual(await sends(page), [{ text: "pnpm", keep: true, selectAll: false }]);
+});
+
+await test("空のテキスト欄からは空の新しい断片、テキスト欄でなければ前回の断片のまま", async (page) => {
+  const body = await text(page);
+  await summon(page, null);
+  assert.equal(await text(page), body);
+  const n = await rows(page);
+  await summon(page, field(""));
+  await page.waitForSelector("#editor .cm-placeholder");
+  assert.equal(await rows(page), n + 1);
+  // 今の断片が空ならそれを使う
+  await summon(page, field(""));
+  assert.equal(await rows(page), n + 1);
+  // 埋め込みのオブジェクト（メンションなど）を含むものは取り込まない
+  await summon(page, field("ask ￼ about it"));
+  await page.waitForSelector("#editor .cm-placeholder");
+  assert.equal(await rows(page), n + 1);
+});
+
+await test("取り込んだまま手を加えていない断片は使い回す", async (page) => {
+  await summon(page, field("first field"));
+  const n = await rows(page);
+  await summon(page, field("second field"));
+  assert.equal(await text(page), "second field");
+  assert.equal(await rows(page), n);
+  await summon(page, field(""));
+  await page.waitForSelector("#editor .cm-placeholder");
+  assert.equal(await rows(page), n);
+});
+
+await test("同じ入力欄から呼び出し直すと、取り込んだ断片を開く", async (page) => {
+  await summon(page, field("draft"));
+  await page.keyboard.type(" more");
+  const n = await rows(page);
+  await page.keyboard.press("Control+n");
+  await page.waitForSelector("#editor .cm-placeholder");
+  await summon(page, field("draft"));
+  assert.equal(await text(page), "draft more");
+  assert.ok((await rows(page)) <= n, "新しく作らない");
+  // カーソルは書き足した分の後ろ
+  await page.keyboard.type("!");
+  assert.equal(await text(page), "draft more!");
+});
+
+await test("取り込んだまま送ると、送らずに知らせる", async (page) => {
+  await summon(page, field("nothing new"));
+  await page.keyboard.press("Control+Enter");
+  await page.waitForSelector(".toast:has-text('同じ')");
+  assert.deepEqual(await sends(page), []);
+});
+
+await test("取り込んだ部分を直すと確認を出し、全体を置き換えて送れる", async (page) => {
+  await summon(page, field("fix the bug"));
+  await page.keyboard.press("Control+Home");
+  await page.keyboard.press("Delete");
+  await page.keyboard.press("Control+Enter");
+  await page.waitForSelector("#send-confirm[open]");
+  assert.ok((await page.textContent("#confirm-message")).includes("取り込んだ部分を変えて"));
+  assert.equal(await page.isVisible("#confirm-replace"), true);
+  // Esc では何もしない
+  await page.keyboard.press("Escape");
+  await page.waitForSelector("#send-confirm", { state: "hidden" });
+  assert.equal(await hiddenCount(page), 0);
+  await page.keyboard.press("Control+Enter");
+  await page.waitForSelector("#send-confirm[open]");
+  await page.click("#confirm-replace");
+  await page.waitForSelector(".toast:has-text('アーカイブ')");
+  assert.deepEqual(await sends(page), [{ text: "ix the bug", keep: false, selectAll: true }]);
+});
+
+await test("呼び出し元の入力が変わっていたら確認を出し、クリップボードにコピーできる", async (page) => {
+  await summon(page, field("fix"));
+  await page.keyboard.type(" it");
+  await page.evaluate(() => (window.__mockCaller = { before: "fix!", selected: "", after: "" }));
+  await page.keyboard.press("Control+Enter");
+  await page.waitForSelector("#send-confirm[open]");
+  assert.ok((await page.textContent("#confirm-message")).includes("変わっています"));
+  await page.click("#confirm-copy");
+  await page.waitForSelector(".toast:has-text('コピー')");
+  assert.deepEqual(await page.evaluate(() => window.__mockCopied), ["fix it"]);
+  assert.deepEqual(await sends(page), []);
+  assert.equal(await text(page), "fix it", "断片はアーカイブしない");
+});
+
 await browser.close();
 await server.close();
 console.log(failed ? `\n${failed} 件失敗` : "\nすべて成功");

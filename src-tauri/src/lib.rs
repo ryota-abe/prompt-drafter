@@ -5,10 +5,9 @@ mod state;
 use drafter_core::backup::ImportSummary;
 use drafter_core::complete::{complete as run_complete, Candidate, CompleteContext, Kind};
 use drafter_core::store::Status;
-use drafter_core::token::{render_for_send, RenderMode};
 use drafter_core::workspace::{import_code_workspace as import_ws, RepoSpec, Workspace};
-use drafter_os::{place_popover, CallerAnchor, Rect, TargetWindow};
-use state::{App, AppStateView, FragmentView, RepoStatus};
+use drafter_os::{place_popover, CallerAnchor, CallerContext, Rect, TargetWindow};
+use state::{App, AppStateView, CallerInputView, FragmentView, RepoStatus, SendMode, SendOutcome, SendUi, SummonedView};
 use std::path::Path;
 use std::sync::Mutex;
 use std::time::Duration;
@@ -161,38 +160,44 @@ fn touch_fragment(app: State<'_, App>, id: String) -> CmdResult<()> {
 
 // ---- 送信 -------------------------------------------------------------------
 
+/// 呼び出し元の入力欄の中身を断片にする（ホットキーで呼び出したとき）。
+/// `reuse_id` があればその断片（空、または取り込んだまま手を加えていないもの）を使い回す。
 #[tauri::command]
-async fn send(handle: AppHandle, app: State<'_, App>, id: String, keep: bool) -> CmdResult<FragmentView> {
-    let fragment = app.store().get_fragment(&id).map_err(err)?;
-    let text = render_for_send(&fragment.body, &RenderMode::Labels);
-    let target = app
-        .target()
-        .ok_or("送信先のウィンドウがありません。送り先のウィンドウでホットキーを押して呼び出してください")?;
+fn import_caller(app: State<'_, App>, workspace_id: String, reuse_id: Option<String>) -> CmdResult<FragmentView> {
+    app.import_caller(&workspace_id, reuse_id.as_deref()).map_err(err)
+}
 
-    // 自分のウィンドウを隠してから、呼び出し元にフォーカスを戻して貼り付ける
-    let window = handle.get_webview_window("main");
-    if cfg!(windows) {
-        if let Some(w) = &window {
-            let _ = w.hide();
+/// 送信中に小窓を隠す・出し直す。
+struct WindowUi(Option<tauri::WebviewWindow>);
+
+impl SendUi for WindowUi {
+    fn hide(&self) {
+        if cfg!(windows) {
+            if let Some(w) = &self.0 {
+                let _ = w.hide();
+            }
+            std::thread::sleep(Duration::from_millis(80));
         }
-        tokio_sleep(Duration::from_millis(80)).await;
     }
-    if let Err(e) = app.platform.paste_into(&target, &text) {
-        if let Some(w) = &window {
+
+    fn show(&self) {
+        if let Some(w) = &self.0 {
             let _ = w.show();
             let _ = w.set_focus();
         }
-        return Err(err(e));
     }
-    let f = app
-        .store()
-        .record_send(&id, &target.display_name(), &text, !keep)
-        .map_err(err)?;
-    Ok(app.view(f))
 }
 
-async fn tokio_sleep(d: Duration) {
-    let _ = tauri::async_runtime::spawn_blocking(move || std::thread::sleep(d)).await;
+#[tauri::command]
+async fn send(handle: AppHandle, id: String, keep: bool, mode: Option<SendMode>) -> CmdResult<SendOutcome> {
+    // 呼び出し元の入力欄を読み直すあいだ待たされることがあるので、別のスレッドで送る
+    tauri::async_runtime::spawn_blocking(move || {
+        let ui = WindowUi(handle.get_webview_window("main"));
+        handle.state::<App>().send(&id, keep, mode.unwrap_or_default(), &ui)
+    })
+    .await
+    .map_err(err)?
+    .map_err(err)
 }
 
 /// クリップボード履歴のテキスト（新しい順）。Windows の履歴は最大 25 件
@@ -241,7 +246,8 @@ fn repo_status(app: State<'_, App>) -> Vec<RepoStatus> {
 
 /// 呼び出す。前面のウィンドウを送信先として覚え、
 /// タイトルがリポジトリ名と一致すればワークスペースも切り替える。
-/// `near_caller` なら（ホットキーで呼ばれたとき）、呼び出し元の入力欄のそばに出す。
+/// `near_caller` なら（ホットキーで呼ばれたとき）、呼び出し元の入力欄のそばに出し、
+/// 入力欄の中身を画面に渡す（新しい断片に取り込む。docs/caller-import.md）。
 fn summon(handle: &AppHandle, near_caller: bool) {
     let Some(window) = handle.get_webview_window("main") else { return };
     if window.is_visible().unwrap_or(false) && window.is_focused().unwrap_or(false) {
@@ -255,44 +261,50 @@ fn summon(handle: &AppHandle, near_caller: bool) {
     }
     match caller.filter(|_| near_caller) {
         Some(caller) => {
-            // 入力欄の位置は相手のアプリに問い合わせるので待たされることがある。
+            // 入力欄の位置と中身は相手のアプリに問い合わせるので待たされることがある。
             // メインスレッド（ホットキーやトレイ）を止めないよう別のスレッドで調べてから出す
             let handle = handle.clone();
             std::thread::spawn(move || {
-                let placed = caller_anchor(&handle, caller).and_then(|a| place_near_caller(&window, &a));
-                show_window(&handle, &window);
+                let context = caller_context(&handle, caller.clone());
+                let input = context.as_ref().and_then(|c| c.input.clone()).map(|i| (caller, i));
+                let input = handle.state::<App>().remember_caller_input(input);
+                let placed = context.and_then(|c| place_near_caller(&window, &c.anchor));
+                show_window(&handle, &window, input);
                 if let Some(r) = placed {
                     // 倍率の違うモニターへ移すと、表示したときに大きさが変わることがあるので合わせ直す
                     settle_placement(&window, r);
                 }
             });
         }
-        None => show_window(handle, &window),
+        None => {
+            app.remember_caller_input(None);
+            show_window(handle, &window, None);
+        }
     }
 }
 
-fn show_window(handle: &AppHandle, window: &tauri::WebviewWindow) {
+fn show_window(handle: &AppHandle, window: &tauri::WebviewWindow, caller_input: Option<CallerInputView>) {
     let _ = window.show();
     let _ = window.unminimize();
     let _ = window.set_focus();
-    if let Ok(view) = handle.state::<App>().state_view() {
-        let _ = handle.emit("summoned", view);
+    if let Ok(state) = handle.state::<App>().state_view() {
+        let _ = handle.emit("summoned", SummonedView { state, caller_input });
     }
 }
 
-/// 呼び出し元の入力欄の位置を待つ上限。過ぎたら今の位置に出す
+/// 呼び出し元の入力欄の位置と中身を待つ上限。過ぎたら今の位置に出し、中身は取り込まない
 const ANCHOR_TIMEOUT: Duration = Duration::from_millis(300);
 /// 入力欄と小窓の間隔（論理ピクセル）
 const POPOVER_GAP: f64 = 8.0;
 /// 縮めるときの下限（論理ピクセル）。tauri.conf.json の minWidth / minHeight と同じ
 const POPOVER_MIN: (f64, f64) = (420.0, 260.0);
 
-/// 呼び出し元の入力欄とキャレットの位置。時間内に分からなければ `None`。
-fn caller_anchor(handle: &AppHandle, caller: TargetWindow) -> Option<CallerAnchor> {
+/// 呼び出し元の入力欄とキャレットの位置、入力欄の中身。時間内に分からなければ `None`。
+fn caller_context(handle: &AppHandle, caller: TargetWindow) -> Option<CallerContext> {
     let (tx, rx) = std::sync::mpsc::channel();
     let handle = handle.clone();
     std::thread::spawn(move || {
-        let _ = tx.send(handle.state::<App>().platform.caller_anchor(&caller));
+        let _ = tx.send(handle.state::<App>().platform.caller_context(&caller));
     });
     rx.recv_timeout(ANCHOR_TIMEOUT).ok()
 }
@@ -506,6 +518,7 @@ pub fn run() {
             touch_ref,
             touch_fragment,
             send,
+            import_caller,
             clipboard_history,
             refresh_repos,
             hide_window,

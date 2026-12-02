@@ -29,7 +29,42 @@ export interface Fragment {
   lastSentTo: string | null;
   /** 本文の1行目から作ったタイトル（コミットメッセージと同じ扱い） */
   displayTitle: string;
+  /** 呼び出し元の入力欄から取り込んだ断片の取り込み元（送信するまで） */
+  origin: Origin | null;
 }
+
+/** 呼び出し元の入力欄の中身。キャレットの前、選択範囲、キャレットの後（改行などはそろえてある） */
+export interface InputSnapshot {
+  before: string;
+  selected: string;
+  after: string;
+}
+
+/** 取り込み元（docs/caller-import.md） */
+export interface Origin extends InputSnapshot {
+  /** 呼び出し元のウィンドウのハンドル */
+  window: number;
+  app: string;
+}
+
+/** ホットキーで呼び出したときの、呼び出し元のテキスト欄の中身 */
+export interface CallerInput extends InputSnapshot {
+  /** 断片に取り込めるか（長すぎるもの、埋め込みのオブジェクトを含むものは取り込まない） */
+  importable: boolean;
+}
+
+/** auto: 取り込んだ断片なら差分だけ、replaceAll: 呼び出し元で Ctrl+A してから全体、copy: クリップボードに入れるだけ */
+export type SendMode = "auto" | "replaceAll" | "copy";
+
+export type ConfirmReason = "edited" | "inputChanged" | "unreadable" | "targetChanged";
+
+export type SendOutcome =
+  | { kind: "sent"; fragment: Fragment }
+  | { kind: "copied"; fragment: Fragment }
+  /** 取り込んだまま何も変えていないので送らなかった */
+  | { kind: "unchanged" }
+  /** 差分で送れないので確かめる。canReplace: 呼び出し元で入力欄を丸ごと置き換えられる */
+  | { kind: "confirm"; reason: ConfirmReason; canReplace: boolean };
 
 export interface Candidate {
   kind: Kind;
@@ -117,7 +152,9 @@ export interface Backend {
   touchFragment(id: string): Promise<void>;
 
   /** 呼び出し元のウィンドウに貼り付ける。keep=false ならアーカイブする */
-  send(id: string, keep: boolean): Promise<Fragment>;
+  send(id: string, keep: boolean, mode?: SendMode): Promise<SendOutcome>;
+  /** 最後に呼び出したときの入力欄の中身を断片にする。reuseId があればその断片を使い回す */
+  importCaller(workspaceId: string, reuseId: string | null): Promise<Fragment>;
   /** クリップボード履歴のテキスト（新しい順、最大 limit 件） */
   clipboardHistory(limit: number): Promise<string[]>;
   refreshRepos(): Promise<void>;
@@ -127,8 +164,8 @@ export interface Backend {
   getUiSetting(key: string): Promise<string | null>;
   setUiSetting(key: string, value: string): Promise<void>;
 
-  /** バックエンドからの通知 */
-  onSummoned(cb: (s: AppState) => void): void;
+  /** バックエンドからの通知。input は、ホットキーで呼び出し、呼び出し元のフォーカスがテキスト欄にあるときだけ */
+  onSummoned(cb: (s: AppState, input: CallerInput | null) => void): void;
   onIndexUpdated(cb: (s: RepoStatus[]) => void): void;
 }
 
@@ -170,7 +207,8 @@ async function tauriBackend(): Promise<Backend> {
     complete: (workspaceId, kind, query) => invoke("complete", { workspaceId, kind, query }),
     touchRef: (workspaceId, token) => invoke("touch_ref", { workspaceId, token }),
     touchFragment: (id) => invoke("touch_fragment", { id }),
-    send: (id, keep) => invoke("send", { id, keep }),
+    send: (id, keep, mode) => invoke("send", { id, keep, mode: mode ?? "auto" }),
+    importCaller: (workspaceId, reuseId) => invoke("import_caller", { workspaceId, reuseId }),
     clipboardHistory: (limit) => invoke("clipboard_history", { limit }),
     refreshRepos: () => invoke("refresh_repos"),
     hideWindow: () => invoke("hide_window"),
@@ -181,7 +219,10 @@ async function tauriBackend(): Promise<Backend> {
     getUiSetting: (key) => invoke("get_ui_setting", { key }),
     setUiSetting: (key, value) => invoke("set_ui_setting", { key, value }),
     onSummoned(cb) {
-      listen<AppState>("summoned", (e) => cb(e.payload));
+      listen<AppState & { callerInput: CallerInput | null }>("summoned", (e) => {
+        const { callerInput, ...state } = e.payload;
+        cb(state, callerInput ?? null);
+      });
     },
     onIndexUpdated(cb) {
       listen<RepoStatus[]>("index-updated", (e) => cb(e.payload));

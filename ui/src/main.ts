@@ -1,5 +1,17 @@
 import "./style.css";
-import { type AppState, type Backend, type Fragment, type RepoStatus, type Workspace, createBackend, inTauri } from "./api";
+import {
+  type AppState,
+  type Backend,
+  type CallerInput,
+  type ConfirmReason,
+  type Fragment,
+  type InputSnapshot,
+  type RepoStatus,
+  type SendMode,
+  type Workspace,
+  createBackend,
+  inTauri,
+} from "./api";
 import { type DraftEditor, createEditor } from "./editor";
 import { archiveSvg, fullTime, h, pinSvg, revealWithMargin, timeEl, unarchiveSvg } from "./dom";
 import {
@@ -237,7 +249,7 @@ async function duplicateCurrent(id = ui.currentId) {
   await selectFragment(f.id);
 }
 
-async function send(keep: boolean, id = ui.currentId) {
+async function send(keep: boolean, id = ui.currentId, mode: SendMode = "auto") {
   ui.sendMenuOpen = false;
   if (!id) return;
   await flushSave();
@@ -248,9 +260,22 @@ async function send(keep: boolean, id = ui.currentId) {
     return;
   }
   const dest = ui.app.target?.displayName ?? "呼び出し元";
-  const u = await guard(backend.send(id, keep));
-  if (!u) return;
-  upsert(u);
+  const r = await guard(backend.send(id, keep, mode));
+  if (!r) return;
+  if (r.kind === "unchanged") {
+    toast("呼び出し元の入力と同じなので送りませんでした");
+    return;
+  }
+  if (r.kind === "confirm") {
+    openSendConfirm(id, keep, r.reason, r.canReplace);
+    return;
+  }
+  upsert(r.fragment);
+  if (r.kind === "copied") {
+    render();
+    toast("クリップボードにコピーしました");
+    return;
+  }
   if (!keep && ui.currentId === id) {
     const n = nextActive(id);
     if (n) await selectFragment(n.id, false);
@@ -258,6 +283,87 @@ async function send(keep: boolean, id = ui.currentId) {
   }
   render();
   toast(keep ? `${dest} に送信しました（残しています）` : `${dest} に送信してアーカイブしました`);
+}
+
+// ---- 差分で送れないときの確認（docs/caller-import.md 4.1） ------------------------
+
+const CONFIRM_MESSAGES: Record<ConfirmReason, string> = {
+  edited: "取り込んだ部分を変えています。",
+  inputChanged: "呼び出し元の入力が、取り込んだときから変わっています。置き換えると、呼び出し元で打った分も消えます。",
+  unreadable: "呼び出し元の入力欄を確かめられませんでした。置き換えると、入力欄の中身はすべて消えます。",
+  targetChanged: "送信先が、取り込んだときのウィンドウと違います。",
+};
+
+let pendingConfirm: { id: string; keep: boolean } | null = null;
+
+function openSendConfirm(id: string, keep: boolean, reason: ConfirmReason, canReplace: boolean) {
+  pendingConfirm = { id, keep };
+  const dest = ui.app.target?.displayName ?? "呼び出し元";
+  $("#confirm-message").textContent = CONFIRM_MESSAGES[reason];
+  const hint = $("#confirm-hint");
+  hint.hidden = canReplace;
+  hint.textContent = `${dest} では入力欄を丸ごと置き換えられないので、コピーして貼り付けてください。`;
+  $("#confirm-replace").hidden = !canReplace;
+  const dlg = $<HTMLDialogElement>("#send-confirm");
+  if (!dlg.open) dlg.showModal();
+  $("#confirm-copy").focus();
+}
+
+function closeSendConfirm(mode: SendMode | null) {
+  const p = pendingConfirm;
+  pendingConfirm = null;
+  $<HTMLDialogElement>("#send-confirm").close();
+  if (p && mode) send(p.keep, p.id, mode);
+  else editor.focus();
+}
+
+// ---- 呼び出し元の入力の取り込み（docs/caller-import.md） --------------------------
+
+const inputText = (i: InputSnapshot) => i.before + i.selected + i.after;
+const sameInput = (a: InputSnapshot, b: InputSnapshot) => a.before === b.before && a.selected === b.selected && a.after === b.after;
+
+/** 取り込んだまま手を加えていない断片（空の断片と同じに扱い、使い回す） */
+function untouchedImport(f: Fragment) {
+  return !!f.origin && f.body === inputText(f.origin);
+}
+
+/** 取り込んだ断片のカーソルを、呼び出し元のキャレット（書き足した分の後ろ）に合わせる */
+function placeCaret(f: Fragment) {
+  const o = f.origin;
+  if (!o) return;
+  const body = f.body;
+  if (body === inputText(o)) editor.setSelection(o.before.length, o.before.length + o.selected.length);
+  else if (body.length >= o.before.length + o.after.length && body.startsWith(o.before) && body.endsWith(o.after))
+    editor.setSelection(body.length - o.after.length);
+}
+
+/** ホットキーで呼び出したとき、呼び出し元のテキスト欄にあった文字列を新しい断片に取り込む */
+async function openCallerInput(input: CallerInput) {
+  const ws = ui.app.currentWorkspaceId;
+  if (!ws) return;
+  await flushSave();
+  ui.filter = "active";
+  // 同じ入力欄から呼び出し直した（中身が取り込んだときのまま）なら、取り込んだ断片をそのまま開く
+  const handle = ui.app.target?.handle;
+  const same = ui.fragments.find((f) => f.status === "active" && f.origin && f.origin.window === handle && sameInput(f.origin, input));
+  if (same) {
+    await selectFragment(same.id);
+    placeCaret(same);
+    return;
+  }
+  const cur = current();
+  const reusable = cur && cur.status === "active" && (isEmpty(cur) || untouchedImport(cur)) ? cur : null;
+  const importable = input.importable && inputText(input) !== "";
+  if (!importable && (!reusable || isEmpty(reusable))) {
+    // 空の新しい断片（今の断片が空ならそれを使う）
+    await newFragment();
+    return;
+  }
+  const f = await guard(backend.importCaller(ws, reusable?.id ?? null));
+  if (!f) return;
+  upsert(f);
+  await selectFragment(f.id);
+  placeCaret(f);
 }
 
 async function selectionToFragment() {
@@ -1014,6 +1120,19 @@ function shell() {
         </div>
       </form>
     </dialog>
+    <dialog id="send-confirm">
+      <form method="dialog">
+        <h2>続きだけを送ることができません</h2>
+        <p id="confirm-message" class="confirm-message"></p>
+        <p id="confirm-hint" class="hint"></p>
+        <div class="dialog-actions">
+          <span class="spacer"></span>
+          <button id="confirm-cancel" type="button">やめる</button>
+          <button id="confirm-copy" type="button">クリップボードにコピー</button>
+          <button id="confirm-replace" type="button" class="primary">全体を置き換えて送る</button>
+        </div>
+      </form>
+    </dialog>
     <div id="toasts" aria-live="polite"></div>
   </div>`;
   $("#pin-button").append(pinSvg(16));
@@ -1069,19 +1188,28 @@ function wire() {
   $("#display-form").addEventListener("submit", saveDisplay);
   $("#display-cancel").onclick = () => $<HTMLDialogElement>("#display").close();
   $("#display").addEventListener("close", onDisplayClosed);
+  $("#confirm-replace").onclick = () => closeSendConfirm("replaceAll");
+  $("#confirm-copy").onclick = () => closeSendConfirm("copy");
+  $("#confirm-cancel").onclick = () => closeSendConfirm(null);
+  // Esc。close イベントは後から届くので（次の Ctrl+Enter で開き直したダイアログを閉じてしまう）、cancel で閉じる
+  $("#send-confirm").addEventListener("cancel", (e) => {
+    e.preventDefault();
+    closeSendConfirm(null);
+  });
   // 選んだ時点でエディタにも反映して見比べられるようにする
   for (const id of ["#editor-font", "#editor-font-size", "#editor-line-height"]) $(id).addEventListener("change", () => setDisplay(displayFromForm()));
   document.addEventListener("keydown", onKey, true);
 }
 
-async function onSummoned(s: AppState) {
+async function onSummoned(s: AppState, input: CallerInput | null) {
   const wsChanged = s.currentWorkspaceId !== ui.app.currentWorkspaceId;
   ui.app = s;
   loadClips();
   if (switcher.open) closeSwitcher(false);
   if (dialogOpen()) return render();
   if (wsChanged) await loadWorkspace();
-  else {
+  if (input) await openCallerInput(input);
+  else if (!wsChanged) {
     render();
     editor.focus();
   }

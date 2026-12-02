@@ -1,7 +1,21 @@
 // ブラウザで UI を動かすための仮のバックエンド（Tauri の外でだけ使う）。
 // 補完の並べ方は Rust 側（drafter-core::complete）を簡略化したもの。
 
-import type { AppState, Backend, Candidate, Fragment, ImportSummary, Kind, RepoStatus, Status, Workspace } from "./api";
+import type {
+  AppState,
+  Backend,
+  Candidate,
+  CallerInput,
+  ConfirmReason,
+  Fragment,
+  ImportSummary,
+  InputSnapshot,
+  Kind,
+  RepoStatus,
+  SendOutcome,
+  Status,
+  Workspace,
+} from "./api";
 import { encodeToken, parseTokens, renderLabels } from "./tokens";
 
 const now = Date.now();
@@ -72,6 +86,7 @@ function frag(body: string, opts: Partial<Fragment> = {}): Fragment {
     lastSentAt: null,
     lastSentTo: null,
     displayTitle: "",
+    origin: null,
     ...opts,
   };
   return withTitles(f);
@@ -254,6 +269,32 @@ function search(kind: Kind, q: string, limit: number): Candidate[] {
   return out.slice(0, limit);
 }
 
+// ---- 呼び出し元の入力の取り込み（drafter-core::caller を簡略化したもの） ----
+
+const MAX_IMPORT_CHARS = 10_000;
+
+function normalize(s: string) {
+  return s.replace(/\r\n?/g, "\n").replace(/\u00a0/g, " ");
+}
+
+function snapshot(i: InputSnapshot): InputSnapshot {
+  let after = normalize(i.after);
+  if (after.endsWith("\n")) after = after.slice(0, -1);
+  return { before: normalize(i.before), selected: normalize(i.selected), after };
+}
+
+const inputText = (i: InputSnapshot) => i.before + i.selected + i.after;
+const sameInput = (a: InputSnapshot, b: InputSnapshot) => a.before === b.before && a.selected === b.selected && a.after === b.after;
+
+/** 差分（貼る文字列）。取り込んだまま変えていなければ "unchanged"、差分で送れなければ null */
+function planSend(o: InputSnapshot, rendered: string): string | "unchanged" | null {
+  const f = normalize(rendered);
+  if (f === inputText(o)) return "unchanged";
+  if (f.length < o.before.length + o.after.length || !f.startsWith(o.before) || !f.endsWith(o.after)) return null;
+  const x = f.slice(o.before.length, f.length - o.after.length);
+  return x ? x : null;
+}
+
 const kindLetter: Record<Kind, string> = { branch: "b", commit: "c", file: "f", skill: "s", fragment: "n" };
 
 function status(): RepoStatus[] {
@@ -279,9 +320,29 @@ export function mockBackend(): Backend {
     target: { handle: 1, title: "auth.ts - web - Cursor", app: "Cursor", displayName: "Cursor" },
     repoStatus: status(),
   });
-  const w = window as unknown as { __mockSent: { text: string; keep: boolean }[]; __mockHidden: number; __mockFiles: Record<string, string> };
+  const w = window as unknown as {
+    __mockSent: { text: string; keep: boolean; selectAll: boolean }[];
+    __mockCopied: string[];
+    __mockHidden: number;
+    __mockFiles: Record<string, string>;
+    /** 呼び出し元の入力欄の今の中身（送るときに読み直す）。null は読めない */
+    __mockCaller: InputSnapshot | null;
+    /** ホットキーで呼び出したことにする。input は呼び出し元のテキスト欄の中身（テキスト欄でなければ null） */
+    __mockSummon: (input: InputSnapshot | null) => void;
+  };
   w.__mockSent = [];
+  w.__mockCopied = [];
   w.__mockHidden = 0;
+  w.__mockCaller = null;
+  let summoned: ((s: AppState, input: CallerInput | null) => void) | null = null;
+  let lastInput: InputSnapshot | null = null;
+  w.__mockSummon = (raw) => {
+    lastInput = raw && snapshot(raw);
+    w.__mockCaller = raw;
+    const text = lastInput ? inputText(lastInput) : "";
+    const input = lastInput && { ...lastInput, importable: !text.includes("\ufffc") && [...text].length <= MAX_IMPORT_CHARS };
+    summoned?.(structuredClone(state()), input);
+  };
   // 書き出したファイル（パス → 中身）。E2E から読み書きする
   w.__mockFiles = {};
   let lastExport: string | null = null;
@@ -391,9 +452,40 @@ export function mockBackend(): Backend {
     async touchFragment(id) {
       update(id, { lastUsedAt: Date.now() }, false);
     },
-    async send(id, keep) {
-      w.__mockSent.push({ text: renderLabels(find(id).body), keep });
-      return update(id, { status: keep ? find(id).status : "archived", lastSentAt: Date.now(), lastSentTo: "Cursor" });
+    async send(id, keep, mode = "auto"): Promise<SendOutcome> {
+      const f = find(id);
+      const text = renderLabels(f.body);
+      if (mode === "copy") {
+        w.__mockCopied.push(text);
+        return { kind: "copied", fragment: f };
+      }
+      const target = state().target!;
+      const confirm = (reason: ConfirmReason): SendOutcome => ({ kind: "confirm", reason, canReplace: true });
+      let paste = text;
+      if (mode === "auto" && f.origin) {
+        if (f.origin.window !== target.handle) return confirm("targetChanged");
+        const plan = planSend(f.origin, text);
+        if (plan === "unchanged") return { kind: "unchanged" };
+        if (plan === null) return confirm("edited");
+        if (!w.__mockCaller) return confirm("unreadable");
+        if (!sameInput(snapshot(w.__mockCaller), f.origin)) return confirm("inputChanged");
+        paste = plan;
+      }
+      w.__mockSent.push({ text: paste, keep, selectAll: mode === "replaceAll" });
+      const fragment = update(id, { status: keep ? f.status : "archived", lastSentAt: Date.now(), lastSentTo: target.displayName, origin: null });
+      return { kind: "sent", fragment };
+    },
+    async importCaller(workspaceId, reuseId) {
+      if (!lastInput) throw new Error("呼び出し元の入力がありません");
+      const text = inputText(lastInput);
+      const ok = text !== "" && !text.includes("\ufffc") && [...text].length <= MAX_IMPORT_CHARS;
+      const target = state().target!;
+      const origin = ok ? { window: target.handle, app: target.app, ...lastInput } : null;
+      const body = ok ? text : "";
+      if (reuseId) return update(reuseId, { body, origin });
+      const f = frag(body, { workspaceId, updatedAt: Date.now(), origin });
+      fragments.push(f);
+      return f;
     },
     async clipboardHistory(limit) {
       return history.slice(0, limit);
@@ -415,7 +507,9 @@ export function mockBackend(): Backend {
         localStorage.setItem(`drafter.ui.${key}`, value);
       } catch {}
     },
-    onSummoned() {},
+    onSummoned(cb) {
+      summoned = cb;
+    },
     onIndexUpdated() {},
   };
   // Tauri と同じく、戻り値は毎回コピーにする（UI 側の変更がモックの状態に混ざらないように）
