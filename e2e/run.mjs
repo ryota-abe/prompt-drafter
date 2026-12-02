@@ -446,20 +446,72 @@ async function freshFragment(page) {
   await page.waitForSelector("#editor .cm-placeholder");
 }
 
-await test("過去の断片から続きをゴーストテキストで出し、Ctrl+→ で 1 語ずつ、Tab で全部確定する", async (page) => {
+await test("過去の断片から次の文節をゴーストテキストで出し、Tab で確定するとすぐ次の文節を出す。Ctrl+→ は 1 文節ずつ", async (page) => {
   await freshFragment(page);
   await page.keyboard.type("現");
   assert.equal(await ghost(page), null);
   await page.keyboard.type("状");
-  assert.equal(await ghost(page), "の Playwright 構成を踏まえて、決済画面のE2Eテスト方針を提案してください。");
-  await page.keyboard.press("Control+ArrowRight");
-  assert.equal(await text(page), "現状の");
-  await page.keyboard.press("Control+ArrowRight");
-  assert.equal(await text(page), "現状の Playwright");
-  assert.equal(await ghost(page), " 構成を踏まえて、決済画面のE2Eテスト方針を提案してください。");
+  assert.equal(await ghost(page), "の Playwright ");
   await page.keyboard.press("Tab");
-  assert.equal(await text(page), "現状の Playwright 構成を踏まえて、決済画面のE2Eテスト方針を提案してください。");
+  assert.equal(await text(page), "現状の Playwright ");
+  assert.equal(await ghost(page), "構成を");
+  await page.keyboard.press("Tab");
+  assert.equal(await ghost(page), "踏まえて、");
+  await page.keyboard.press("Control+ArrowRight");
+  assert.equal(await text(page), "現状の Playwright 構成を踏まえて、");
+  // 区切りの直後でも次の文節を出す
+  assert.equal(await ghost(page), "決済画面の");
+  await page.keyboard.press("Control+ArrowRight");
+  assert.equal(await text(page), "現状の Playwright 構成を踏まえて、決済画面の");
+});
+
+await test("打ちかけの文節の続きは一覧に並べ、↑↓ で選んで Enter で確定する。前の語の種類でも一致させる", async (page) => {
+  await freshFragment(page);
+  const list = () => page.$$eval(".predict-list:not([hidden]) .at-item", (els) => els.map((e) => e.textContent));
+  const selected = () => page.textContent(".predict-list .at-item.selected");
+  // 候補が出ていても、↑↓ で選ぶまでは Enter は改行
+  await page.keyboard.type("PRの差分を確認して");
+  assert.ok((await list()).length > 0);
+  await page.keyboard.press("Enter");
+  assert.equal(await text(page), "PRの差分を確認して\n");
+  await page.keyboard.type("PRのレビューコメントを読んで");
+  await page.keyboard.press("Enter");
+  await page.keyboard.type("PRのレビューコメントを確認して");
+  await page.keyboard.press("Enter");
+  await page.keyboard.type("PRの");
+  // 出てくる数の多いものが上。ゴーストテキストは選んでいる候補
+  assert.deepEqual(await list(), ["PRのレビューコメントを", "PRの差分を"]);
+  assert.equal(await ghost(page), "レビューコメントを");
+  // 最初の ↓ で 2 番目へ。ゴーストテキストも選んだ候補になる
+  await page.keyboard.press("ArrowDown");
+  assert.equal(await selected(), "PRの差分を");
+  assert.equal(await ghost(page), "差分を");
+  await page.keyboard.press("ArrowDown");
+  assert.equal(await selected(), "PRのレビューコメントを");
+  await page.keyboard.press("ArrowUp");
+  await page.keyboard.press("Enter");
+  assert.ok((await text(page)).endsWith("\nPRの差分を"), await text(page));
+  assert.equal(await ghost(page), "確認して");
+  // Esc は一覧だけを閉じる（小窓は隠さない）。閉じたあとの Enter は改行
+  await page.keyboard.press("Escape");
   assert.equal(await ghost(page), null);
+  assert.deepEqual(await list(), []);
+  assert.equal(await hiddenCount(page), 0);
+  await page.keyboard.press("Enter");
+  // 空白・句読点の直後はゴーストテキストだけで、Enter は改行のまま
+  await page.keyboard.type("feature/login にマージして、");
+  await page.keyboard.press("Enter");
+  await page.keyboard.type("fix/typo に");
+  // ブランチ名の後ろに来た語は、別のブランチ名の後ろにも出す
+  assert.equal(await ghost(page), "マージして、");
+  await page.keyboard.press("Tab");
+  assert.equal(await ghost(page), null);
+  await page.keyboard.press("Enter");
+  // クリックでも選べる
+  await page.keyboard.type("PRの");
+  const second = (await list())[1];
+  await page.click(".predict-list .at-item:nth-child(2)");
+  assert.ok((await text(page)).endsWith("\nfix/typo にマージして、\n" + second), await text(page));
 });
 
 await test("ゴーストテキストは行の途中や @ 補完の最中には出さない", async (page) => {
@@ -497,9 +549,7 @@ await test("Ctrl+Space の一覧で部分一致の候補を選んで挿入する
   await page.keyboard.type("提案して");
   await page.keyboard.press("Control+Space");
   await page.waitForSelector(".hist-popup .at-item");
-  await page.keyboard.press("Tab");
-  await page.keyboard.press("Tab");
-  await page.keyboard.press("Tab");
+  for (let i = 0; i < 4; i++) await page.keyboard.press("Tab");
   assert.equal(await page.textContent(".hist-popup .at-tab.on"), "行");
   await page.keyboard.press("Enter");
   assert.ok((await text(page)).endsWith("\n提案してください。"), await text(page));

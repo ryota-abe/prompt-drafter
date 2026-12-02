@@ -89,6 +89,21 @@ function syncSuggest() {
     suggest.setSource(key, c, { time: now - i * 1000, pinned: false });
   });
   suggest.retain(keys);
+  warmSuggest();
+}
+
+let warming = false;
+/** まだ文節に分けていない出所を、手が空いたときに少しずつ分けておく（打鍵のたびに分けずに済むように） */
+function warmSuggest() {
+  if (warming) return;
+  warming = true;
+  const idle: (cb: () => void) => void =
+    typeof requestIdleCallback === "function" ? (cb) => requestIdleCallback(cb, { timeout: 500 }) : (cb) => setTimeout(cb, 50);
+  const step = () => {
+    if (suggest.warm(performance.now() + 8)) warming = false;
+    else idle(step);
+  };
+  idle(step);
 }
 
 async function loadClips() {
@@ -1101,7 +1116,7 @@ function shell() {
         </div>
         <div id="font-preview" class="font-preview" aria-hidden="true">プロンプトの1行目がタイトルになります
 @ で参照を挿入 · auth.ts 0O 1lI</div>
-        <label class="check"><span><input id="ghost-on" type="checkbox" /> 入力中に、過去の入力から続きを薄く表示する</span>
+        <label class="check"><span><input id="ghost-on" type="checkbox" /> 入力中に、過去の入力から続きの候補を出す</span>
           <span class="hint">断片の本文とクリップボード履歴から探します。Tab で確定、Ctrl+→ で 1 語ずつ確定。一覧は Ctrl+Space（または Ctrl+J）</span></label>
         <div class="dialog-actions">
           <span class="spacer"></span>
