@@ -366,22 +366,22 @@ function previewText(f: Fragment) {
 }
 
 function rowContent(f: Fragment) {
-  const lead = leadToken(f);
+  const sent = f.status === "archived" && f.lastSentAt;
+  const meta = (tail: string) =>
+    h("span", { class: "row-preview" }, [timeEl(sent ? f.lastSentAt! : f.updatedAt), `${sent ? `に${f.lastSentTo ?? ""}へ送信` : ""}${tail}`]);
   if (isShort(f)) {
-    if (!lead) return [h("span", { class: "row-title" }, f.displayTitle)];
+    // 短い断片は本文がタイトルに収まるので、2段目は日時だけにする
+    const lead = leadToken(f);
+    if (!lead) return [h("span", { class: "row-title" }, f.displayTitle), meta("")];
     // 先頭の参照はチップ風に、続きはそのまま（参照だけの断片はタイトル＝件名やパスを添える）
     const rest = renderLabels(f.body.trim().slice(lead.to)).trim();
     const second = rest || (f.displayTitle === lead.token.label ? "" : f.displayTitle);
-    return [h("span", { class: "mono lead" }, lead.token.label), second ? h("span", { class: "row-title" }, second) : null];
+    return [
+      h("span", { class: "row-line" }, [h("span", { class: "mono lead" }, lead.token.label), second ? h("span", { class: "row-title" }, second) : null]),
+      meta(""),
+    ];
   }
-  const sent = f.status === "archived" && f.lastSentAt;
-  return [
-    h("span", { class: "row-title" }, f.displayTitle),
-    h("span", { class: "row-preview" }, [
-      timeEl(sent ? f.lastSentAt! : f.updatedAt),
-      `${sent ? `に${f.lastSentTo ?? ""}へ送信` : ""} · ${previewText(f)}`,
-    ]),
-  ];
+  return [h("span", { class: "row-title" }, f.displayTitle), meta(` · ${previewText(f)}`)];
 }
 
 function renderNav() {

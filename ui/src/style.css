@@ -385,13 +385,15 @@ body.expanded #nav {
   text-align: left;
   padding: 5px 10px 5px 0;
   display: flex;
-  gap: 6px;
-  align-items: baseline;
-}
-.row-main.long {
   flex-direction: column;
   gap: 1px;
   align-items: stretch;
+}
+.row-line {
+  display: flex;
+  gap: 6px;
+  align-items: baseline;
+  min-width: 0;
 }
 .row:not(.selected):hover {
   --row-bg: var(--panel-2);

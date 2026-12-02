@@ -242,6 +242,15 @@ await test("本文の1行目がタイトルになる", async (page) => {
   assert.ok((await page.textContent("#nav .row.selected .row-preview")).endsWith("· 2行目"));
 });
 
+await test("タイトルだけの短い断片も2段で、2段目は日時だけを出す", async (page) => {
+  await page.click(".nav-head .icon-button");
+  await page.keyboard.type("短いメモ");
+  await page.waitForFunction(() => document.querySelector("#nav .row.selected .row-title")?.textContent === "短いメモ");
+  const meta = page.locator("#nav .row.selected .row-preview");
+  assert.equal(await meta.locator("time").count(), 1);
+  assert.equal(await meta.textContent(), await meta.locator("time").textContent());
+});
+
 await test("ヘッダーの大部分を掴んでウィンドウを動かせる", async (page) => {
   const ratio = await page.evaluate(() => {
     const r = document.getElementById("header").getBoundingClientRect();
