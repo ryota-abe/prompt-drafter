@@ -1,24 +1,32 @@
 //! Windows の実装。
 
-use crate::{Platform, TargetWindow};
+use crate::{CallerAnchor, Platform, Rect, TargetWindow};
 use anyhow::{anyhow, bail, Result};
 use std::time::Duration;
 use windows::core::PWSTR;
-use windows::Win32::Foundation::{CloseHandle, HANDLE, HWND};
+use windows::Win32::Foundation::{CloseHandle, HANDLE, HWND, POINT, RECT};
+use windows::Win32::Graphics::Gdi::ClientToScreen;
+use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED};
 use windows::Win32::System::DataExchange::{CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData};
 use windows::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE};
-use windows::Win32::System::Ole::CF_UNICODETEXT;
+use windows::Win32::System::Ole::{
+    SafeArrayAccessData, SafeArrayDestroy, SafeArrayGetLBound, SafeArrayGetUBound, SafeArrayUnaccessData, CF_UNICODETEXT,
+};
 use windows::Win32::System::Threading::{
     AttachThreadInput, GetCurrentThreadId, OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32,
     PROCESS_QUERY_LIMITED_INFORMATION,
+};
+use windows::Win32::UI::Accessibility::{
+    CUIAutomation, IUIAutomation, IUIAutomationTextPattern2, IUIAutomationTextRange, TextUnit_Character,
+    UIA_TextPattern2Id,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYBD_EVENT_FLAGS, KEYEVENTF_KEYUP, VIRTUAL_KEY, VK_CONTROL,
     VK_LWIN, VK_MENU, VK_RWIN, VK_SHIFT, VK_V,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    BringWindowToTop, GetForegroundWindow, GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId, IsIconic,
-    IsWindow, SetForegroundWindow, ShowWindow, SW_RESTORE,
+    BringWindowToTop, GetForegroundWindow, GetGUIThreadInfo, GetWindowRect, GetWindowTextLengthW, GetWindowTextW,
+    GetWindowThreadProcessId, IsIconic, IsWindow, SetForegroundWindow, ShowWindow, GUITHREADINFO, SW_RESTORE,
 };
 
 pub struct WindowsPlatform;
@@ -181,6 +189,110 @@ impl Platform for WindowsPlatform {
     fn clipboard_history(&self, limit: usize) -> Vec<String> {
         clipboard_history(limit).unwrap_or_default()
     }
+
+    fn caller_anchor(&self, target: &TargetWindow) -> CallerAnchor {
+        let h = hwnd(target.handle);
+        unsafe {
+            if !IsWindow(Some(h)).as_bool() {
+                return CallerAnchor::default();
+            }
+            let mut window = RECT::default();
+            let window = GetWindowRect(h, &mut window).ok().map(|_| rect(window));
+            let thread = GetWindowThreadProcessId(h, None);
+            let (field, uia_caret) = uia_focus();
+            // Win32 のエディットや Windows Terminal はシステムのキャレットを持つ。
+            // Chromium 系はたいてい持たないので UI Automation のキャレットを使う
+            let caret = gui_caret(thread).or(uia_caret);
+            CallerAnchor { field, caret, window }
+        }
+    }
+}
+
+fn rect(r: RECT) -> Rect {
+    Rect::new(r.left, r.top, r.right, r.bottom)
+}
+
+/// システムのキャレット（`CreateCaret` で作られたもの）の画面上の位置。
+unsafe fn gui_caret(thread: u32) -> Option<Rect> {
+    if thread == 0 {
+        return None;
+    }
+    let mut info = GUITHREADINFO { cbSize: std::mem::size_of::<GUITHREADINFO>() as u32, ..Default::default() };
+    GetGUIThreadInfo(thread, &mut info).ok()?;
+    if info.hwndCaret.0.is_null() {
+        return None;
+    }
+    let r = info.rcCaret;
+    let mut tl = POINT { x: r.left, y: r.top };
+    let mut br = POINT { x: r.right, y: r.bottom };
+    if !ClientToScreen(info.hwndCaret, &mut tl).as_bool() || !ClientToScreen(info.hwndCaret, &mut br).as_bool() {
+        return None;
+    }
+    Some(Rect::new(tl.x, tl.y, br.x, br.y))
+}
+
+/// UI Automation でフォーカスのある要素の外枠と、そのキャレットの位置を取る。
+/// COM の初期化はこの関数の中で済ませるので、どのスレッドから呼んでもよい
+/// （ただし相手のアプリが応答しないと待たされるので、UI スレッドからは呼ばないこと）。
+fn uia_focus() -> (Option<Rect>, Option<Rect>) {
+    unsafe {
+        let initialized = CoInitializeEx(None, COINIT_MULTITHREADED).is_ok();
+        // COM のオブジェクトは CoUninitialize の前に手放す
+        let result = (|| -> Option<(Option<Rect>, Option<Rect>)> {
+            let uia: IUIAutomation = CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER).ok()?;
+            let element = uia.GetFocusedElement().ok()?;
+            let field = element.CurrentBoundingRectangle().ok().map(rect);
+            let caret = element
+                .GetCurrentPatternAs::<IUIAutomationTextPattern2>(UIA_TextPattern2Id)
+                .ok()
+                .and_then(|p| uia_caret(&p));
+            Some((field, caret))
+        })();
+        if initialized {
+            CoUninitialize();
+        }
+        result.unwrap_or_default()
+    }
+}
+
+unsafe fn uia_caret(pattern: &IUIAutomationTextPattern2) -> Option<Rect> {
+    let mut active = windows::core::BOOL::default();
+    let range = pattern.GetCaretRange(&mut active).ok()?;
+    if let Some(r) = range_rect(&range) {
+        return Some(r);
+    }
+    // 幅 0 の範囲には矩形を返さないアプリが多いので、キャレットの後ろの 1 文字に広げてその左端を使う
+    let ch = range.Clone().ok()?;
+    ch.ExpandToEnclosingUnit(TextUnit_Character).ok()?;
+    range_rect(&ch).map(|r| Rect::new(r.left, r.top, r.left + 1, r.bottom))
+}
+
+/// テキスト範囲の最初の矩形。
+unsafe fn range_rect(range: &IUIAutomationTextRange) -> Option<Rect> {
+    let sa = range.GetBoundingRectangles().ok()?;
+    if sa.is_null() {
+        return None;
+    }
+    let result = (|| -> Option<Rect> {
+        let n = SafeArrayGetUBound(sa, 1).ok()? - SafeArrayGetLBound(sa, 1).ok()? + 1;
+        if n < 4 {
+            return None;
+        }
+        let mut data = std::ptr::null_mut();
+        SafeArrayAccessData(sa, &mut data).ok()?;
+        // left, top, width, height の double が並ぶ
+        let v = std::slice::from_raw_parts(data as *const f64, 4);
+        let r = Rect::new(
+            v[0].round() as i32,
+            v[1].round() as i32,
+            (v[0] + v[2]).round() as i32,
+            (v[1] + v[3]).round() as i32,
+        );
+        let _ = SafeArrayUnaccessData(sa);
+        Some(r)
+    })();
+    let _ = SafeArrayDestroy(sa);
+    result
 }
 
 fn clipboard_history(limit: usize) -> windows::core::Result<Vec<String>> {

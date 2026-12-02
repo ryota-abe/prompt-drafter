@@ -3,6 +3,13 @@
 //! アプリ本体は [`Platform`] トレイトだけを使う。Windows では [`windows_impl`] の
 //! 実装を、それ以外（クラウドの Linux 環境での開発・テスト）では
 //! [`DummyPlatform`] を使う。
+//!
+//! 小窓を呼び出し元の入力欄のそばに出すための位置の計算（[`place_popover`]）も
+//! OS に依存しない形でここに置く。
+
+mod popover;
+
+pub use popover::{place_popover, CallerAnchor, Rect};
 
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
@@ -49,6 +56,12 @@ pub trait Platform: Send + Sync {
     /// Windows のクリップボード履歴（新しい順のテキストのみ）。
     /// 利用者が履歴を有効にしていて、アプリにフォーカスがあるときだけ読める。
     fn clipboard_history(&self, limit: usize) -> Vec<String>;
+
+    /// 呼び出し元の入力欄とキャレットの位置（画面の物理ピクセル）。
+    /// 小窓をそのそばに出すのに使う。分からないものは `None` のまま返す。
+    fn caller_anchor(&self, _target: &TargetWindow) -> CallerAnchor {
+        CallerAnchor::default()
+    }
 }
 
 /// 何もしない実装。貼り付けた内容を記録するので、テストで送信の流れを確かめられる。
