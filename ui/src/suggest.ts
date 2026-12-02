@@ -1,14 +1,16 @@
 // 過去の入力（断片の本文、クリップボード履歴）からの補完（docs/history-completion.md）。
 //
-// - ゴーストテキスト：カーソルの前の文字列と前方一致した箇所から、その行の終わりまでを 1 件出す。
-//   今の行の先頭から一致するものを最優先し、なければ語の区切りごとに短くして探す（一番長く一致したものを採る）。
-// - 一覧：今打っている語を含む URL・単語・行を部分一致で出す。
+// - 予測（Tab）：スマホの予測入力のように、文節を単位にした候補を複数出す。直前の文節（最大 3 つ）が同じところに
+//   続いていたものを上にする。ブランチ名・ファイル・識別子などは、文字列が違っても種類が同じなら前の語として一致させる。
+//   打ちかけの文節があればその続きを、文節の区切りの直後なら次の文節を出す。
+// - 一覧（Ctrl+Space）：今打っている語を含む URL・単語・言い回し・行を部分一致で出す。
 //
 // 英字の大文字・小文字は区別せずに探す（同じ大小で一致したものを上にする）。
 
+import { type AtomClass, PUNCT, URL_RE, endsWithSep, phrases, trimUrl, visibleLength } from "./phrase";
 import { TOKEN_RE } from "./tokens";
 
-export type SuggestKind = "url" | "word" | "line";
+export type SuggestKind = "url" | "word" | "phrase" | "line";
 
 export interface SourceMeta {
   /** 新しさ（ミリ秒） */
@@ -16,14 +18,16 @@ export interface SourceMeta {
   pinned: boolean;
 }
 
-/** ゴーストテキスト */
+/** 予測の候補 */
 export interface Ghost {
-  /** 続き（カーソルの後ろに薄く出す文字列） */
+  /** カーソルの後ろに入れる文字列 */
   text: string;
-  /** 今打っている語の先頭（lineBefore の中の位置） */
+  /** 今打っている語の先頭（lineBefore の中の位置。prefix を足す位置） */
   wordFrom: number;
   /** 語の先頭に足す文字列（`github.com/…` と打ったときの `https://`） */
   prefix: string;
+  /** 空白・句読点の直後で、次の文節を予測したもの */
+  afterBreak?: boolean;
 }
 
 export interface SuggestItem {
@@ -41,112 +45,22 @@ export interface SuggestItem {
 export const MAX_LINE = 500;
 /** これより長いクリップボードの項目は使わない */
 export const MAX_CLIP = 10_000;
+/** 予測の候補の数 */
+export const PREDICT_LIMIT = 5;
+/** 前の文節として見る数 */
+const MAX_CONTEXT = 3;
+/** 種類だけで一致した前の語・打ちかけの語の重み（文字列が同じなら 1） */
+const CLASS_WEIGHT = 0.6;
 
 /** 英字だけを小文字にする（長さが変わらないので位置をそのまま使える） */
 export function asciiLower(s: string): string {
   return s.replace(/[A-Z]/g, (c) => c.toLowerCase());
 }
 
-// ---- 語の区切り -----------------------------------------------------------
-
-type Cls = "space" | "punct" | "ascii" | "hira" | "kata" | "kanji" | "other" | "url" | "token";
-
-const PUNCT = new Set([..."、。，．・「」『』（）()[]{}<>\"'`,;!?！？：；…【】〈〉《》〔〕“”‘’"]);
-
-function charClass(ch: string): Cls {
-  if (/\s/.test(ch)) return "space";
-  if (PUNCT.has(ch)) return "punct";
-  const c = ch.codePointAt(0)!;
-  if (c < 0x80) return "ascii";
-  if (/\p{Script=Hiragana}/u.test(ch)) return "hira";
-  if (/\p{Script=Katakana}/u.test(ch)) return "kata";
-  if (/\p{Script=Han}/u.test(ch) || ch === "々") return "kanji";
-  return "other";
-}
-
-/** URL（全角文字や括弧、句読点の直前まで） */
-const URL_RE = /https?:\/\/[^\s<>"'`、。「」『』（）【】　-鿿＀-￯]+/g;
-
-function trimUrl(u: string): string {
-  let s = u.replace(/[.,;:!?]+$/, "");
-  if (s.endsWith(")") && !s.includes("(")) s = s.replace(/\)+$/, "").replace(/[.,;:!?]+$/, "");
-  return s;
-}
-
-export interface Segment {
-  from: number;
-  to: number;
-  cls: Cls;
-}
-
-/** URL と参照トークンは丸ごと 1 つ。それ以外は文字の種類が変わるところで区切る（句読点は 1 文字ずつ） */
-export function segments(text: string): Segment[] {
-  const atomic: Segment[] = [];
-  for (const m of text.matchAll(new RegExp(TOKEN_RE.source, "g"))) atomic.push({ from: m.index!, to: m.index! + m[0].length, cls: "token" });
-  for (const m of text.matchAll(URL_RE)) {
-    const from = m.index!;
-    const to = from + trimUrl(m[0]).length;
-    if (!atomic.some((a) => from < a.to && a.from < to)) atomic.push({ from, to, cls: "url" });
-  }
-  atomic.sort((a, b) => a.from - b.from);
-  const out: Segment[] = [];
-  let i = 0;
-  let k = 0;
-  while (i < text.length) {
-    if (k < atomic.length && atomic[k].from === i) {
-      out.push(atomic[k]);
-      i = atomic[k++].to;
-      continue;
-    }
-    const ch = String.fromCodePoint(text.codePointAt(i)!);
-    let cls = charClass(ch);
-    // 長音符は前の文字の種類を引き継ぐ
-    const last = out[out.length - 1];
-    if (ch === "ー" && last && last.to === i && (last.cls === "kata" || last.cls === "hira")) cls = last.cls;
-    if (last && last.to === i && last.cls === cls && cls !== "punct" && cls !== "url" && cls !== "token") last.to = i + ch.length;
-    else out.push({ from: i, to: i + ch.length, cls });
-    i += ch.length;
-  }
-  return out;
-}
-
-const isWordCls = (c: Cls) => c !== "space" && c !== "punct";
-
-/** text の pos が語の始まりか（行頭、または前の文字と種類が違う） */
-function isWordStart(text: string, pos: number): boolean {
-  if (pos === 0) return true;
-  const prev = charClass(String.fromCodePoint(text.codePointAt(pos - 1) ?? 0));
-  const cur = text.slice(pos, pos + 2);
-  const ch = String.fromCodePoint(cur.codePointAt(0)!);
-  if (ch === "ー") return false;
-  const c = charClass(ch);
-  return prev === "space" || prev === "punct" || c === "punct" || prev !== c;
-}
-
-/** 低サロゲートの直前なら 1 つ戻す */
-function isInsideSurrogate(text: string, pos: number): boolean {
-  const c = text.charCodeAt(pos);
-  return c >= 0xdc00 && c <= 0xdfff;
-}
-
-/** 今打っている語がゴーストテキストを出せる長さか（日本語を含むなら 2 文字、英数字だけなら 3 文字から） */
-export function longEnough(word: string, cls: Cls): boolean {
-  if (cls === "token" || cls === "url") return true;
-  const n = [...word].length;
+/** 打ちかけの語が、前の文節なしで予測を出せる長さか（日本語を含むなら 2 文字、英数字だけなら 3 文字から） */
+export function longEnough(word: string): boolean {
+  const n = visibleLength(word);
   return /[^\x00-\x7f]/.test(word) ? n >= 2 : n >= 3;
-}
-
-/**
- * Ctrl+→ で確定する長さ。打ちかけの語（word）の続きなら語の終わりまで、
- * 語の切れ目からなら空白を含めて次の 1 語まで。URL と参照トークンは丸ごと。
- */
-export function nextWordLength(word: string, rest: string): number {
-  const segs = segments(word + rest);
-  const at = word.length;
-  let i = segs.findIndex((s) => s.to > at);
-  if (i < 0) return rest.length;
-  if (segs[i].cls === "space" && i + 1 < segs.length) i++;
-  return segs[i].to - at;
 }
 
 // ---- 取り出し -----------------------------------------------------------------
@@ -170,11 +84,42 @@ export function extractWords(text: string): string[] {
   return out;
 }
 
+// ---- 文節の索引 -------------------------------------------------------------------
+
+interface PInfo {
+  /** 文節の始まり（行頭の空白は除く） */
+  start: number;
+  /** 次の文節の始まり */
+  to: number;
+  atomTo: number;
+  atom: AtomClass | null;
+  /** 前の文節として比べるときの形（小文字、末尾の句読点・空白を除く） */
+  key: string;
+  /** 種類で比べるときの形（種類＋後ろの付属語）。先頭が識別子などでなければ null */
+  ckey: string | null;
+}
+
 interface Line {
   text: string;
   lower: string;
   /** 参照トークンの範囲（ない行は空） */
   tokens: [number, number][];
+  /** 文節（索引を作るときに分ける） */
+  ph?: PInfo[];
+}
+
+/** [行, 文節] */
+type Occ = [number, number];
+
+interface Analysis {
+  /** 文節の最初の文字（小文字）から */
+  byFirst: Map<string, Occ[]>;
+  /** 先頭の語の種類から */
+  byClass: Map<AtomClass, Occ[]>;
+  /** 文節の形から */
+  byKey: Map<string, Occ[]>;
+  /** 種類＋付属語の形から */
+  byCKey: Map<string, Occ[]>;
 }
 
 interface Source {
@@ -183,6 +128,48 @@ interface Source {
   lines: Line[];
   /** 一覧の候補（一覧を開いたときに作る） */
   items?: Map<string, SuggestKind>;
+  an?: Analysis;
+}
+
+const normKey = (s: string) => asciiLower(s).replace(/[\s、。，．,.;:!?！？：；…]+$/u, "").trimStart();
+const tailKey = (s: string) => asciiLower(s).replace(/\s+/g, "").replace(/[、。，．,.;:!?！？：；…]+$/u, "");
+
+function analyzeLine(text: string): PInfo[] {
+  return phrases(text).map((p) => {
+    const start = p.from + (text.slice(p.from, p.to).length - text.slice(p.from, p.to).trimStart().length);
+    const body = text.slice(start, p.to);
+    return {
+      start,
+      to: p.to,
+      atomTo: Math.max(p.atomTo, start),
+      atom: p.atom,
+      key: normKey(body),
+      ckey: p.atom ? `${p.atom}\0${tailKey(text.slice(p.atomTo, p.to))}` : null,
+    };
+  });
+}
+
+function push<K>(m: Map<K, Occ[]>, k: K, v: Occ) {
+  const a = m.get(k);
+  if (a) a.push(v);
+  else m.set(k, [v]);
+}
+
+function analysis(src: Source): Analysis {
+  if (src.an) return src.an;
+  const an: Analysis = { byFirst: new Map(), byClass: new Map(), byKey: new Map(), byCKey: new Map() };
+  src.lines.forEach((line, li) => {
+    line.ph ??= analyzeLine(line.text);
+    line.ph.forEach((p, pi) => {
+      if (p.start >= p.to) return;
+      push(an.byFirst, line.lower[p.start], [li, pi]);
+      if (p.key) push(an.byKey, p.key, [li, pi]);
+      if (p.atom) push(an.byClass, p.atom, [li, pi]);
+      if (p.ckey) push(an.byCKey, p.ckey, [li, pi]);
+    });
+  });
+  src.an = an;
+  return an;
 }
 
 function makeLine(text: string): Line {
@@ -200,12 +187,25 @@ function buildSource(text: string, meta: SourceMeta): Source {
   return { text, meta, lines };
 }
 
+// ---- 一覧の候補 ---------------------------------------------------------------------
+
 function itemsOf(src: Source): Map<string, SuggestKind> {
   if (src.items) return src.items;
   const items = new Map<string, SuggestKind>();
-  for (const { text: t } of src.lines) {
+  for (const line of src.lines) {
+    const t = line.text;
     const trimmed = t.trim();
     if ([...trimmed].length >= 2) items.set(trimmed, "line");
+    // 言い回し：日本語を含む 1〜3 文節の連なり
+    line.ph ??= analyzeLine(t);
+    const ph = line.ph;
+    for (let i = 0; i < ph.length; i++) {
+      for (let n = 1; n <= 3 && i + n <= ph.length; n++) {
+        const s = t.slice(ph[i].start, ph[i + n - 1].to).trim().replace(/[、。，．,]+$/, "");
+        if (!/[^\x00-\x7f]/.test(s) || items.has(s) || s === trimmed || visibleLength(s) < 3) continue;
+        items.set(s, "phrase");
+      }
+    }
     for (const w of extractWords(t)) if (!items.has(w)) items.set(w, "word");
     for (const u of extractUrls(t)) items.set(u, "url");
   }
@@ -213,18 +213,47 @@ function itemsOf(src: Source): Map<string, SuggestKind> {
   return items;
 }
 
-const KIND_ORDER: SuggestKind[] = ["url", "word", "line"];
+const KIND_ORDER: SuggestKind[] = ["url", "word", "phrase", "line"];
 
-interface Hit {
-  rest: string;
-  prefix: string;
-  anchor: number;
-  exact: boolean;
-  src: Source;
+// ---- 予測 ------------------------------------------------------------------------
+
+interface TypedPhrase {
+  key: string;
+  ckey: string | null;
 }
+
+interface Match {
+  li: number;
+  /** 続きの始まり（行の中の位置） */
+  end: number;
+  /** 一致した前の文節の数（種類だけの一致は CLASS_WEIGHT） */
+  ctx: number;
+  /** 打ちかけの語の一致の重み */
+  q: number;
+  exact: boolean;
+  prefix: string;
+}
+
+interface Agg {
+  text: string;
+  prefix: string;
+  /** 出所ごとの重み（一番大きいもの） */
+  bySrc: Map<Source, number>;
+  exact: boolean;
+  /** 長めの候補（2 文節、行の残り）は 2 つ以上の出所に出るときだけ出す */
+  long: number;
+  /** 出てくる回数（同じ出所の中で何度も出るもの） */
+  occ: number;
+  time: number;
+  pinned: boolean;
+}
+
+/** 長めの候補の重み */
+const LONG_WEIGHT = [1, 0.5, 0.3];
 
 export class SuggestIndex {
   private sources = new Map<string, Source>();
+  private extraCache: Source | null = null;
   /** 除外した文字列（URL・単語・行） */
   excludes = new Set<string>();
 
@@ -247,9 +276,26 @@ export class SuggestIndex {
     return this.sources.size;
   }
 
+  /**
+   * まだ文節に分けていない出所を、deadline（performance.now() の値）まで分け、一覧の候補も取り出しておく。
+   * 全部終えたら true（打鍵や一覧を開くたびに分けずに済むよう、手が空いたときに呼ぶ）。
+   */
+  warm(deadline: number): boolean {
+    for (const s of this.sources.values()) {
+      if (s.an && s.items) continue;
+      if (performance.now() > deadline) return false;
+      analysis(s);
+      itemsOf(s);
+    }
+    return true;
+  }
+
   private allSources(extra?: string): Source[] {
     const out = [...this.sources.values()];
-    if (extra?.trim()) out.push(buildSource(extra, { time: Date.now(), pinned: false }));
+    if (extra?.trim()) {
+      if (this.extraCache?.text !== extra) this.extraCache = buildSource(extra, { time: Date.now(), pinned: false });
+      out.push(this.extraCache);
+    }
     return out;
   }
 
@@ -259,97 +305,129 @@ export class SuggestIndex {
     return extractWords(text).some((w) => this.excludes.has(w)) || extractUrls(text).some((u) => this.excludes.has(u));
   }
 
-  /**
-   * ゴーストテキスト。lineBefore は今の行の先頭からカーソルまで（カーソルは行末にある前提）。
-   * extra は今編集している断片の、カーソルのある行を除いた本文。
-   */
+  /** 1 位の候補（ゴーストテキスト） */
   ghost(lineBefore: string, extra?: string): Ghost | null {
-    if (!lineBefore.trim() || lineBefore.length > MAX_LINE) return null;
-    const segs = segments(lineBefore);
-    const last = segs[segs.length - 1];
-    if (!last || last.to !== lineBefore.length || !isWordCls(last.cls)) return null;
-    // 探す元になる文字列：語の始まりから行末までのうち、出せる長さになる最も短いもの
-    // （「確認し」の「し」のように、送り仮名だけでは短すぎるため）
-    let base = -1;
-    for (let i = segs.length - 1; i >= 0; i--) {
-      if (segs[i].cls === "space") continue;
-      if (longEnough(lineBefore.slice(segs[i].from), segs[i].cls)) {
-        base = segs[i].from;
-        break;
-      }
-    }
-    if (base < 0) return null;
-    const word = lineBefore.slice(base);
-    // それより長く一致させる位置の候補（長いものから）。語の始まりごと
-    const anchors = segs.filter((s) => s.cls !== "space" && s.from < base).map((s) => lineBefore.slice(s.from, base));
-    const wordLower = asciiLower(word);
-    const hits: Hit[] = [];
-    const sources = this.allSources(extra);
-
-    const scan = (needle: string, prefix: string, withAnchors: boolean) => {
-      const nl = asciiLower(needle);
-      for (const src of sources) {
-        for (const line of src.lines) {
-          if (this.excludes.has(line.text.trim())) continue;
-          for (let p = line.lower.indexOf(nl); p >= 0; p = line.lower.indexOf(nl, p + 1)) {
-            if (isInsideSurrogate(line.text, p) || !isWordStart(line.text, p)) continue;
-            if (line.tokens.some(([a, b]) => a < p && p < b)) continue;
-            const end = p + needle.length;
-            // 参照トークンの途中で終わる一致は使わない
-            if (line.tokens.some(([a, b]) => a < end && end < b)) continue;
-            const rest = line.text.slice(end).trimEnd();
-            if (!rest) continue;
-            let anchor = needle.length;
-            let exact = line.text.slice(p, end) === needle;
-            if (withAnchors) {
-              for (const a of anchors) {
-                const q = p - a.length;
-                if (q < 0 || !isWordStart(line.text, q) || line.lower.slice(q, p) !== asciiLower(a)) continue;
-                anchor += a.length;
-                exact = exact && line.text.slice(q, p) === a;
-                break;
-              }
-            }
-            hits.push({ rest, prefix, anchor, exact, src });
-          }
-        }
-      }
-    };
-    scan(word, "", true);
-    // `github.com/…` のように https:// や www. を省いて打った URL
-    if (!hits.length && base === last.from && last.cls === "ascii" && /^[a-z0-9]/i.test(word) && /[./]/.test(word) && !/^(https?:|www\.)/i.test(wordLower)) {
-      for (const prefix of ["https://", "https://www.", "http://", "http://www.", "www."]) {
-        scan(prefix + word, prefix, false);
-        if (hits.length) break;
-      }
-      for (const h of hits) h.anchor = word.length;
-    }
-    if (!hits.length) return null;
-
-    const best = Math.max(...hits.map((h) => h.anchor));
-    const groups = new Map<string, { hit: Hit; srcs: Set<Source>; exact: boolean; pinned: boolean; time: number }>();
-    for (const h of hits) {
-      if (h.anchor !== best) continue;
-      if (this.hasExcluded(word + h.rest)) continue;
-      const key = h.prefix + "\0" + h.rest;
-      const g = groups.get(key) ?? { hit: h, srcs: new Set(), exact: false, pinned: false, time: 0 };
-      g.srcs.add(h.src);
-      g.exact ||= h.exact;
-      g.pinned ||= h.src.meta.pinned;
-      g.time = Math.max(g.time, h.src.meta.time);
-      groups.set(key, g);
-    }
-    const ranked = [...groups.values()].sort(
-      (a, b) => +b.exact - +a.exact || +b.pinned - +a.pinned || b.srcs.size - a.srcs.size || b.time - a.time,
-    );
-    const top = ranked[0];
-    if (!top) return null;
-    return { text: top.hit.rest, wordFrom: base, prefix: top.hit.prefix };
+    return this.predict(lineBefore, extra, 1)[0] ?? null;
   }
 
   /**
-   * 一覧。query を含む URL・単語・行を出す（kind が null なら種類ごとに少しずつ）。
-   * query が空なら新しい順。
+   * 予測の候補。lineBefore は今の行の先頭からカーソルまで（カーソルは行末にある前提）。
+   * extra は今編集している断片の、カーソルのある行を除いた本文。
+   */
+  predict(lineBefore: string, extra?: string, limit = PREDICT_LIMIT): Ghost[] {
+    if (!lineBefore.trim() || lineBefore.length > MAX_LINE) return [];
+    const tp = analyzeLine(lineBefore);
+    const last = tp[tp.length - 1];
+    // 参照トークンや識別子の末尾の記号（`)` など）は区切りではない
+  const atBoundary = endsWithSep(lineBefore) && last.atomTo < lineBefore.length;
+    const ctx: TypedPhrase[] = (atBoundary ? tp : tp.slice(0, -1)).slice(-MAX_CONTEXT);
+    const partial = atBoundary ? "" : lineBefore.slice(last.start);
+    const wordFrom = atBoundary ? lineBefore.length : last.start;
+    // 文節の区切りの直後は、前の文節が短すぎるときは出さない（「の、」の後ろなど）
+    if (atBoundary) {
+      const lc = ctx[ctx.length - 1];
+      if (!lc || (!lc.ckey && !longEnough(lc.key))) return [];
+    }
+    const sources = this.allSources(extra);
+    const matches = new Map<Source, Match[]>();
+    const add = (src: Source, m: Match) => {
+      const a = matches.get(src);
+      if (a) a.push(m);
+      else matches.set(src, [m]);
+    };
+    const partialOk = longEnough(partial) || (last.atom !== null && last.atomTo === lineBefore.length && last.atom !== "num");
+
+    for (const src of sources) {
+      const an = analysis(src);
+      const seen = new Map<string, Match>();
+      const keep = (m: Match) => {
+        // 前の文節が一致しないときは、打ちかけの語が十分に長いときだけ
+        if (m.ctx === 0 && (atBoundary || !partialOk)) return;
+        const k = `${m.li}:${m.end}`;
+        const old = seen.get(k);
+        if (!old || old.q * 4 ** old.ctx < m.q * 4 ** m.ctx) seen.set(k, m);
+      };
+      if (atBoundary) {
+        const lc = ctx[ctx.length - 1];
+        const occs = [...(an.byKey.get(lc.key) ?? []), ...(lc.ckey ? (an.byCKey.get(lc.ckey) ?? []) : [])];
+        for (const [li, pi] of occs) {
+          const ph = src.lines[li].ph!;
+          if (pi + 1 >= ph.length) continue;
+          keep({ li, end: ph[pi + 1].start, ctx: contextScore(ctx, ph, pi + 1), q: 1, exact: true, prefix: "" });
+        }
+      } else {
+        const pl = asciiLower(partial);
+        // 文字列で一致
+        for (const [li, pi] of an.byFirst.get(pl[0]) ?? []) {
+          const line = src.lines[li];
+          const p = line.ph![pi];
+          if (!line.lower.startsWith(pl, p.start)) continue;
+          const end = p.start + partial.length;
+          if (insideToken(line, end)) continue;
+          keep({ li, end, ctx: contextScore(ctx, line.ph!, pi), q: 1, exact: line.text.startsWith(partial, p.start), prefix: "" });
+        }
+        // 種類で一致（打ち終えた識別子・ブランチ名などの後ろ）
+        const atomDone = last.atom && (last.atomTo < lineBefore.length || /^@\[/.test(partial));
+        if (last.atom && atomDone) {
+          const tail = asciiLower(lineBefore.slice(last.atomTo).trimStart());
+          for (const [li, pi] of an.byClass.get(last.atom) ?? []) {
+            const line = src.lines[li];
+            const p = line.ph![pi];
+            const s0 = tail ? p.atomTo + (line.text.slice(p.atomTo).length - line.text.slice(p.atomTo).trimStart().length) : p.atomTo;
+            if (!line.lower.startsWith(tail, s0)) continue;
+            keep({ li, end: s0 + tail.length, ctx: contextScore(ctx, line.ph!, pi), q: CLASS_WEIGHT, exact: false, prefix: "" });
+          }
+        }
+        // `github.com/…` のように https:// や www. を省いて打った URL
+        if (!seen.size && /^[a-z0-9][\w.-]*[./]/i.test(partial) && !/^(https?:|www\.)/i.test(partial) && !/\s/.test(partial)) {
+          for (const prefix of ["https://", "https://www.", "http://", "http://www.", "www."]) {
+            const needle = prefix + pl;
+            for (const [li, pi] of an.byFirst.get(needle[0]) ?? []) {
+              const line = src.lines[li];
+              const p = line.ph![pi];
+              if (!line.lower.startsWith(needle, p.start)) continue;
+              keep({ li, end: p.start + needle.length, ctx: contextScore(ctx, line.ph!, pi), q: 1, exact: true, prefix });
+            }
+            if (seen.size) break;
+          }
+        }
+      }
+      for (const m of seen.values()) add(src, m);
+    }
+
+    // 候補にまとめる
+    const agg = new Map<string, Agg>();
+    for (const [src, ms] of matches) {
+      for (const m of ms) {
+        const line = src.lines[m.li];
+        if (this.excludes.has(line.text.trim())) continue;
+        const w = m.q * 4 ** m.ctx * (src.meta.pinned ? 1.5 : 1);
+        candidates(line, m.end).forEach((text, long) => {
+          if (!text || this.hasExcluded(partial + text)) return;
+          const key = m.prefix + "\0" + text;
+          let a = agg.get(key);
+          if (!a) agg.set(key, (a = { text, prefix: m.prefix, bySrc: new Map(), exact: false, long, occ: 0, time: 0, pinned: false }));
+          a.bySrc.set(src, Math.max(a.bySrc.get(src) ?? 0, w));
+          a.occ++;
+          a.exact ||= m.exact;
+          a.pinned ||= src.meta.pinned;
+          a.time = Math.max(a.time, src.meta.time);
+        });
+      }
+    }
+    const ranked = [...agg.values()]
+      .filter((a) => a.long === 0 || a.bySrc.size >= 2)
+      .map((a) => ({ a, score: [...a.bySrc.values()].reduce((x, y) => x + y, 0) * LONG_WEIGHT[a.long] }))
+      .sort(
+        (x, y) =>
+          y.score - x.score || +y.a.exact - +x.a.exact || +y.a.pinned - +x.a.pinned || y.a.bySrc.size - x.a.bySrc.size || y.a.occ - x.a.occ || y.a.time - x.a.time,
+      );
+    return ranked.slice(0, limit).map(({ a }) => ({ text: a.text, wordFrom, prefix: a.prefix, afterBreak: atBoundary }));
+  }
+
+  /**
+   * 一覧。query を含む URL・単語・言い回し・行を出す（kind が null なら種類ごとに少しずつ）。
+   * query が空なら新しい順。言い回しは 2 つ以上の出所に出るものだけ。
    */
   list(query: string, kind: SuggestKind | null, extra?: string, limit = 30): SuggestItem[] {
     const q = asciiLower(query);
@@ -369,7 +447,7 @@ export class SuggestIndex {
         } else agg.set(key, { kind: k, text, match, count: 1, time: src.meta.time, pinned: src.meta.pinned });
       }
     }
-    const items = [...agg.values()].filter((it) => !this.isExcludedItem(it));
+    const items = [...agg.values()].filter((it) => !(it.kind === "phrase" && it.count < 2) && !this.isExcludedItem(it));
     items.sort((a, b) => {
       if (q) {
         const pa = +(a.match === 0);
@@ -386,13 +464,67 @@ export class SuggestIndex {
 
   private isExcludedItem(it: SuggestItem): boolean {
     if (this.excludes.has(it.text)) return true;
-    return it.kind === "line" && this.hasExcluded(it.text);
+    return (it.kind === "line" || it.kind === "phrase") && this.hasExcluded(it.text);
   }
+}
+
+function insideToken(line: Line, pos: number): boolean {
+  return line.tokens.some(([a, b]) => a < pos && pos < b);
+}
+
+/** 前の文節が、ph[pi] の前にいくつ同じ順で並んでいるか（種類だけの一致は CLASS_WEIGHT） */
+function contextScore(ctx: TypedPhrase[], ph: PInfo[], pi: number): number {
+  let score = 0;
+  for (let k = 1; k <= ctx.length && pi - k >= 0; k++) {
+    const t = ctx[ctx.length - k];
+    const s = ph[pi - k];
+    if (t.key === s.key) score += 1;
+    else if (t.ckey && t.ckey === s.ckey) score += CLASS_WEIGHT;
+    else break;
+  }
+  return score;
+}
+
+/**
+ * 続きの候補：[文節（英数字の語の途中なら語）の終わりまで, もう 1 つ, 行の残り]。
+ * 句読点・空白を除いて 1 文字しかない続き（「を」など）は次の文節までのばす。
+ */
+function candidates(line: Line, end: number): string[] {
+  const ph = line.ph!;
+  const text = line.text;
+  // 英数字の語・URL の途中なら、まず語の終わりまで
+  const inAtom = ph.find((p) => p.start < end && end < p.atomTo);
+  const ends = [...(inAtom ? [inAtom.atomTo] : []), ...ph.map((p) => p.to)].filter((t) => t > end);
+  if (!ends.length) return [];
+  let i = 0;
+  while (i < ends.length - 1 && visibleLength(text.slice(end, ends[i])) < 2) i++;
+  const atEnd = (to: number) => to >= text.length;
+  const cut = (to: number) => (atEnd(to) ? text.slice(end, to).trimEnd() : text.slice(end, to));
+  const out = [cut(ends[i])];
+  if (i + 1 < ends.length) out.push(cut(ends[i + 1]));
+  if (i + 2 < ends.length) out.push(cut(text.length));
+  return out.map((s) => (s.trim() ? s : ""));
+}
+
+/**
+ * Ctrl+→ で確定する長さ。打ちかけの文節の続きなら文節の終わりまで、文節の切れ目からなら次の 1 文節。
+ * URL と参照トークンは丸ごと。後ろの空白は確定しない（「fix│ the bug」→「fix the│ bug」）。
+ */
+export function nextWordLength(word: string, rest: string): number {
+  const text = word + rest;
+  const at = word.length;
+  const ends = phrases(text)
+    .map((p) => p.to)
+    .filter((t) => t > at);
+  let to = ends.find((t) => text.slice(at, t).trim()) ?? text.length;
+  const chunk = text.slice(at, to);
+  if (to < text.length) to -= chunk.length - chunk.trimEnd().length;
+  return to - at;
 }
 
 /** 一覧の候補を確定したときに、検索語と置き換える文字列 */
 export function insertText(it: SuggestItem): string {
-  if (it.kind !== "line" || it.match <= 0) return it.text;
+  if ((it.kind !== "line" && it.kind !== "phrase") || it.match <= 0) return it.text;
   // 参照トークンの途中からは入れない
   let from = it.match;
   for (const m of it.text.matchAll(new RegExp(TOKEN_RE.source, "g"))) {

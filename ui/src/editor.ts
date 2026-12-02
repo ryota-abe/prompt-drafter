@@ -1,5 +1,6 @@
 // CodeMirror 6 のエディタ。参照トークンをチップで表示し、`@` で参照を、`/` でスキルを補完する。
-// 過去の入力（断片、クリップボード履歴）からは、ゴーストテキスト（Tab）と一覧（Ctrl+Space）で補完する。
+// 過去の入力（断片、クリップボード履歴）からは、文節単位の予測（ゴーストテキストと候補の一覧、↑↓・Enter・Tab）と
+// 一覧（Ctrl+Space）で補完する。
 
 import { EditorSelection, EditorState, Prec, StateEffect, StateField, type Text, type Transaction } from "@codemirror/state";
 import {
@@ -16,7 +17,7 @@ import {
 import { defaultKeymap, history, historyKeymap } from "@codemirror/commands";
 import type { Backend, Candidate, Kind } from "./api";
 import { KIND_NAMES, type RefToken, TOKEN_RE, decodeTokenText, renderLabels } from "./tokens";
-import { type Ghost, type SuggestIndex, type SuggestItem, type SuggestKind, insertText, isQueryChar, listQueryFrom, nextWordLength } from "./suggest";
+import { type Ghost, PREDICT_LIMIT, type SuggestIndex, type SuggestItem, type SuggestKind, insertText, isQueryChar, listQueryFrom, nextWordLength } from "./suggest";
 import { h, highlight, pinSvg, revealWithMargin, timeEl } from "./dom";
 import { type GraphRow, graphSvg, layoutGraph } from "./graph";
 
@@ -407,6 +408,8 @@ function placePopup(view: EditorView, dom: HTMLElement, pos: number) {
 
 /** ゴーストテキストを出し直す（IME の確定後、設定の変更など） */
 const refreshGhost = StateEffect.define<null>();
+/** 予測の一覧で選ぶ候補を変える */
+const selectPredict = StateEffect.define<number>();
 
 /** 今編集している本文のうち、行 n を除いたもの（打ちかけの行が自分自身に一致しないように） */
 function docWithoutLine(doc: Text, n: number): string {
@@ -431,15 +434,94 @@ interface ShownGhost extends Ghost {
   at: number;
   lineFrom: number;
   lineBefore: string;
+  /** 予測の候補 */
+  cands: Ghost[];
+  /** 選んでいる候補（ゴーストテキストに出しているもの） */
+  selected: number;
+  /** ↑↓ で一覧の候補を選んだか（選ぶまでは Enter は改行のまま） */
+  armed: boolean;
+}
+
+/**
+ * 予測の候補の一覧（VS Code のコード補完のように、カーソルの下に縦に並べる）。
+ * 打ちかけの文節の続きを出しているあいだだけ開き、↑↓ で選んで Enter で確定する（Tab は選んでいる候補をすぐ確定）。
+ * 行末で改行しようとした Enter で候補が入らないよう、↑↓ で選ぶまでは Enter を奪わない。
+ * 空白・句読点の直後（次の文節の予測）はゴーストテキストだけにして、↑↓・Enter を奪わない。
+ */
+class PredictList {
+  dom: HTMLElement;
+  open = false;
+  constructor(onPick: (i: number) => void, onHover: (i: number) => void) {
+    this.dom = h("div", { class: "at-popup predict-list", role: "listbox", "aria-label": "入力の候補", hidden: true });
+    this.dom.addEventListener("mousedown", (e) => e.preventDefault());
+    this.dom.addEventListener("click", (e) => {
+      const el = (e.target as HTMLElement).closest<HTMLElement>("[data-i]");
+      if (el) onPick(Number(el.dataset.i));
+    });
+    this.dom.addEventListener("mousemove", (e) => {
+      const el = (e.target as HTMLElement).closest<HTMLElement>("[data-i]");
+      if (el && !el.classList.contains("selected")) onHover(Number(el.dataset.i));
+    });
+    document.body.appendChild(this.dom);
+  }
+  show(view: EditorView, g: ShownGhost | null) {
+    this.open = !!g && !g.afterBreak;
+    if (!g || !this.open) {
+      this.dom.hidden = true;
+      return;
+    }
+    const typed = g.lineBefore.slice(g.wordFrom);
+    const shownTyped = [...typed].length > 16 ? "…" + [...typed].slice(-12).join("") : typed;
+    const items = g.cands.map((c, i) =>
+      h(
+        "div",
+        {
+          class: "at-item" + (i === g.selected ? " selected" + (g.armed ? " armed" : "") : ""),
+          role: "option",
+          "aria-selected": String(i === g.selected),
+          "data-i": String(i),
+          title: c.prefix + typed + c.text,
+        },
+        [h("span", { class: "at-label" }, [h("span", { class: "pl-typed" }, renderLabels(c.prefix + shownTyped)), renderLabels(c.text.trimEnd())])],
+      ),
+    );
+    const foot = h("div", { class: "at-foot" }, [
+      h("span", {}, "Tab 確定"),
+      h("span", {}, g.armed ? "Enter 確定" : "↑↓ で選んで Enter"),
+      h("span", {}, "Esc 閉じる"),
+    ]);
+    this.dom.replaceChildren(h("div", { class: "at-list" }, items), foot);
+    this.dom.hidden = false;
+    const pos = g.lineFrom + g.wordFrom;
+    view.requestMeasure({
+      read: (v) => ({ at: v.coordsAtPos(pos), cur: v.coordsAtPos(g.at) }),
+      write: ({ at, cur }) => {
+        if (!at || !cur) return;
+        const r = this.dom.getBoundingClientRect();
+        this.dom.style.left = `${Math.max(8, Math.min(at.left - 10, window.innerWidth - r.width - 8))}px`;
+        if (window.innerHeight - cur.bottom - 8 >= r.height + 4 || cur.top < r.height + 12) {
+          this.dom.style.top = `${cur.bottom + 4}px`;
+          this.dom.style.bottom = "";
+        } else {
+          this.dom.style.top = "";
+          this.dom.style.bottom = `${window.innerHeight - cur.top + 4}px`;
+        }
+      },
+    });
+  }
+  destroy() {
+    this.dom.remove();
+  }
 }
 
 const HIST_TABS: [SuggestKind | null, string][] = [
   [null, "すべて"],
   ["url", "URL"],
   ["word", "単語"],
+  ["phrase", "言い回し"],
   ["line", "行"],
 ];
-const HIST_SECTIONS: Record<SuggestKind, string> = { url: "URL", word: "単語・識別子", line: "行" };
+const HIST_SECTIONS: Record<SuggestKind, string> = { url: "URL", word: "単語・識別子", phrase: "言い回し", line: "行" };
 
 /** Ctrl+Space で開く、過去の入力の一覧（部分一致） */
 class HistoryPopup {
@@ -655,7 +737,8 @@ export function createEditor(parent: HTMLElement, opts: EditorOptions): DraftEdi
 
   // ---- 過去の入力からの補完 ----
   let histRef: HistoryPopup | null = null;
-  let ghostRef: { ghost: ShownGhost | null } | null = null;
+  let ghostRef: { ghost: ShownGhost | null; list: PredictList; dismiss(): void } | null = null;
+  const predictOpen = () => !!ghostRef?.list.open && !!ghostRef.ghost;
   const hist = opts.history;
   const histPopup = ViewPlugin.define((view) => {
     histRef = hist ? new HistoryPopup(view, hist) : null;
@@ -667,22 +750,50 @@ export function createEditor(parent: HTMLElement, opts: EditorOptions): DraftEdi
       ghost: ShownGhost | null = null;
       decorations: DecorationSet = Decoration.none;
       onComposed: () => void;
+      list: PredictList;
+      /** Esc で閉じた行（その行の文字列が変わるまで出さない） */
+      dismissed: { lineFrom: number; text: string } | null = null;
       constructor(readonly view: EditorView) {
         ghostRef = this;
         // IME で確定したときは文書が変わらないことがあるので、確定のあとに出し直す
         this.onComposed = () => requestGhost(view);
         view.contentDOM.addEventListener("compositionend", this.onComposed);
+        this.list = new PredictList(
+          (i) => acceptGhost(view, true, i),
+          (i) => view.dispatch({ effects: selectPredict.of(i) }),
+        );
         this.compute();
       }
       update(u: ViewUpdate) {
+        const sel = u.transactions.flatMap((tr) => tr.effects.filter((e) => e.is(selectPredict))).at(-1);
         if (u.docChanged || u.selectionSet || u.focusChanged || u.transactions.some((tr) => tr.effects.some((e) => e.is(refreshGhost))))
           this.compute();
+        else if (sel && this.ghost) this.select(sel.value);
+        else if (u.geometryChanged || u.viewportChanged) this.list.show(this.view, this.ghost);
       }
       compute() {
         this.ghost = this.find();
+        this.render();
+      }
+      select(i: number) {
+        const g = this.ghost!;
+        const n = g.cands.length;
+        g.selected = ((i % n) + n) % n;
+        g.armed = true;
+        Object.assign(g, g.cands[g.selected]);
+        this.render();
+      }
+      render() {
         this.decorations = this.ghost
           ? Decoration.set([Decoration.widget({ widget: new GhostWidget(this.ghost.text), side: 1 }).range(this.ghost.at)])
           : Decoration.none;
+        this.list.show(this.view, this.ghost);
+        if (this.list.open) revealWithMargin(this.list.dom.querySelector(".at-item.selected"));
+      }
+      dismiss() {
+        const g = this.ghost;
+        if (g) this.dismissed = { lineFrom: g.lineFrom, text: g.lineBefore };
+        this.view.dispatch({ effects: refreshGhost.of(null) });
       }
       find(): ShownGhost | null {
         const view = this.view;
@@ -692,20 +803,26 @@ export function createEditor(parent: HTMLElement, opts: EditorOptions): DraftEdi
         const line = view.state.doc.lineAt(sel.head);
         // 行の途中では出さない。`@` や `/` の補完の最中も出さない
         if (sel.head !== line.to || findAtQuery(line.text, line.from)) return null;
-        const g = hist.index.ghost(line.text, docWithoutLine(view.state.doc, line.number));
-        return g ? { ...g, at: sel.head, lineFrom: line.from, lineBefore: line.text } : null;
+        if (this.dismissed?.lineFrom === line.from && this.dismissed.text === line.text) return null;
+        this.dismissed = null;
+        const cands = hist.index.predict(line.text, docWithoutLine(view.state.doc, line.number), PREDICT_LIMIT);
+        return cands.length ? { ...cands[0], cands, selected: 0, armed: false, at: sel.head, lineFrom: line.from, lineBefore: line.text } : null;
       }
       destroy() {
         this.view.contentDOM.removeEventListener("compositionend", this.onComposed);
+        this.list.destroy();
         if (ghostRef === this) ghostRef = null;
       }
     },
     { decorations: (v) => v.decorations },
   );
-  /** ゴーストテキストを確定する。all でなければ次の 1 語だけ */
-  const acceptGhost = (view: EditorView, all: boolean) => {
-    const g = ghostRef?.ghost;
-    if (!g || popupRef?.open) return false;
+  /** 予測の候補（i 番目、既定は選んでいるもの）を確定する。all でなければ次の 1 文節だけ */
+  const acceptGhost = (view: EditorView, all: boolean, i?: number) => {
+    const shown = ghostRef?.ghost;
+    if (!shown || popupRef?.open) return false;
+    const c = shown.cands[i ?? shown.selected];
+    if (!c) return false;
+    const g = { ...shown, ...c };
     const ins = g.text.slice(0, all ? g.text.length : nextWordLength(g.lineBefore, g.text));
     const changes = [];
     if (g.prefix) changes.push({ from: g.lineFrom + g.wordFrom, insert: g.prefix });
@@ -716,6 +833,13 @@ export function createEditor(parent: HTMLElement, opts: EditorOptions): DraftEdi
       userEvent: "input.complete",
       scrollIntoView: true,
     });
+    return true;
+  };
+  const movePredict = (view: EditorView, d: number) => {
+    const g = ghostRef?.ghost;
+    if (!predictOpen() || !g || popupRef?.open) return false;
+    // 最初の ↓ は 2 番目へ（1 番目は Tab で確定できる）。↑ は一番下へ
+    view.dispatch({ effects: selectPredict.of(g.armed || d < 0 ? g.selected + d : g.selected + 1) });
     return true;
   };
   const openHistory = (view: EditorView) => {
@@ -731,9 +855,9 @@ export function createEditor(parent: HTMLElement, opts: EditorOptions): DraftEdi
   const histOpen = () => !!histRef?.open;
   const historyKeys = Prec.highest(
     keymap.of([
-      { key: "ArrowDown", run: () => (histOpen() ? (histRef!.move(1), true) : false) },
-      { key: "ArrowUp", run: () => (histOpen() ? (histRef!.move(-1), true) : false) },
-      { key: "Enter", run: () => (histOpen() && histRef!.items.length ? (histRef!.accept(), true) : false) },
+      { key: "ArrowDown", run: (v) => (histOpen() ? (histRef!.move(1), true) : movePredict(v, 1)) },
+      { key: "ArrowUp", run: (v) => (histOpen() ? (histRef!.move(-1), true) : movePredict(v, -1)) },
+      { key: "Enter", run: (v) => (histOpen() && histRef!.items.length ? (histRef!.accept(), true) : predictOpen() && !!ghostRef!.ghost?.armed && acceptGhost(v, true)) },
       { key: "Shift-Delete", run: () => (histOpen() ? (histRef!.exclude(), true) : false) },
       { key: "Tab", run: (v) => (histOpen() ? (histRef!.cycleKind(1), true) : acceptGhost(v, true)) },
       { key: "Shift-Tab", run: () => (histOpen() ? (histRef!.cycleKind(-1), true) : false) },
@@ -741,7 +865,7 @@ export function createEditor(parent: HTMLElement, opts: EditorOptions): DraftEdi
       // Ctrl+Space は IME の切り替えに使っている環境があるので Ctrl+J でも開く
       { key: "Ctrl-Space", run: openHistory },
       { key: "Ctrl-j", run: openHistory },
-      { key: "Escape", run: (v) => (histOpen() ? (closeHistory(v), true) : false) },
+      { key: "Escape", run: (v) => (histOpen() ? (closeHistory(v), true) : predictOpen() ? (ghostRef!.dismiss(), true) : false) },
     ]),
   );
 
@@ -795,10 +919,11 @@ export function createEditor(parent: HTMLElement, opts: EditorOptions): DraftEdi
       view.dispatch({ selection: { anchor: clamp(anchor), head: clamp(head) }, scrollIntoView: true });
     },
     focus: () => view.focus(),
-    popupOpen: () => !!popupRef?.open || histOpen(),
+    popupOpen: () => !!popupRef?.open || histOpen() || predictOpen(),
     closePopup: () => {
       popupRef?.dismiss();
       histRef?.close();
+      if (predictOpen()) ghostRef!.dismiss();
     },
     refreshGhost: () => view.dispatch({ effects: refreshGhost.of(null) }),
   };
