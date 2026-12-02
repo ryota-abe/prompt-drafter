@@ -7,12 +7,14 @@ use drafter_core::complete::{complete as run_complete, Candidate, CompleteContex
 use drafter_core::store::Status;
 use drafter_core::token::{render_for_send, RenderMode};
 use drafter_core::workspace::{import_code_workspace as import_ws, RepoSpec, Workspace};
+use drafter_os::{place_popover, CallerAnchor, Rect, TargetWindow};
 use state::{App, AppStateView, FragmentView, RepoStatus};
 use std::path::Path;
+use std::sync::Mutex;
 use std::time::Duration;
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-use tauri::{AppHandle, Emitter, Manager, State, WindowEvent};
+use tauri::{AppHandle, Emitter, LogicalSize, Manager, PhysicalPosition, PhysicalSize, State, WindowEvent};
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutState};
 
 type CmdResult<T> = Result<T, String>;
@@ -237,25 +239,118 @@ fn repo_status(app: State<'_, App>) -> Vec<RepoStatus> {
 
 // ---- 呼び出し ---------------------------------------------------------------
 
-/// ホットキーで呼び出す。前面のウィンドウを送信先として覚え、
+/// 呼び出す。前面のウィンドウを送信先として覚え、
 /// タイトルがリポジトリ名と一致すればワークスペースも切り替える。
-fn summon(handle: &AppHandle) {
+/// `near_caller` なら（ホットキーで呼ばれたとき）、呼び出し元の入力欄のそばに出す。
+fn summon(handle: &AppHandle, near_caller: bool) {
     let Some(window) = handle.get_webview_window("main") else { return };
     if window.is_visible().unwrap_or(false) && window.is_focused().unwrap_or(false) {
         let _ = window.hide();
         return;
     }
     let app = handle.state::<App>();
-    if let Some(fg) = app.platform.foreground_window() {
-        if !is_own_window(&window, fg.handle) {
-            app.remember_caller(fg);
-        }
+    let caller = app.platform.foreground_window().filter(|fg| !is_own_window(&window, fg.handle));
+    if let Some(fg) = &caller {
+        app.remember_caller(fg.clone());
     }
+    match caller.filter(|_| near_caller) {
+        Some(caller) => {
+            // 入力欄の位置は相手のアプリに問い合わせるので待たされることがある。
+            // メインスレッド（ホットキーやトレイ）を止めないよう別のスレッドで調べてから出す
+            let handle = handle.clone();
+            std::thread::spawn(move || {
+                let placed = caller_anchor(&handle, caller).and_then(|a| place_near_caller(&window, &a));
+                show_window(&handle, &window);
+                if let Some(r) = placed {
+                    // 倍率の違うモニターへ移すと、表示したときに大きさが変わることがあるので合わせ直す
+                    settle_placement(&window, r);
+                }
+            });
+        }
+        None => show_window(handle, &window),
+    }
+}
+
+fn show_window(handle: &AppHandle, window: &tauri::WebviewWindow) {
     let _ = window.show();
     let _ = window.unminimize();
     let _ = window.set_focus();
-    if let Ok(view) = app.state_view() {
+    if let Ok(view) = handle.state::<App>().state_view() {
         let _ = handle.emit("summoned", view);
+    }
+}
+
+/// 呼び出し元の入力欄の位置を待つ上限。過ぎたら今の位置に出す
+const ANCHOR_TIMEOUT: Duration = Duration::from_millis(300);
+/// 入力欄と小窓の間隔（論理ピクセル）
+const POPOVER_GAP: f64 = 8.0;
+/// 縮めるときの下限（論理ピクセル）。tauri.conf.json の minWidth / minHeight と同じ
+const POPOVER_MIN: (f64, f64) = (420.0, 260.0);
+
+/// 呼び出し元の入力欄とキャレットの位置。時間内に分からなければ `None`。
+fn caller_anchor(handle: &AppHandle, caller: TargetWindow) -> Option<CallerAnchor> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    let handle = handle.clone();
+    std::thread::spawn(move || {
+        let _ = tx.send(handle.state::<App>().platform.caller_anchor(&caller));
+    });
+    rx.recv_timeout(ANCHOR_TIMEOUT).ok()
+}
+
+/// 小窓の大きさの覚え。画面に収めるために縮めた大きさで利用者の大きさを上書きしないよう、
+/// 最後にこちらで合わせた大きさと今の大きさが違うときだけ（利用者が変えたとき）覚え直す。
+#[derive(Default)]
+struct PopoverSize {
+    preferred: Option<LogicalSize<f64>>,
+    applied: Option<PhysicalSize<u32>>,
+}
+
+/// 入力欄のそばに動かす。動かした矩形を返す。
+fn place_near_caller(window: &tauri::WebviewWindow, anchor: &CallerAnchor) -> Option<Rect> {
+    let anchor = anchor.sanitized();
+    let (x, y) = anchor.focus_point()?;
+    let monitor = window.monitor_from_point(x as f64, y as f64).ok().flatten()?;
+    let scale = monitor.scale_factor();
+    let wa = monitor.work_area();
+    let work = Rect::from_pos_size(wa.position.x, wa.position.y, wa.size.width as i32, wa.size.height as i32);
+
+    let sizes = window.state::<Mutex<PopoverSize>>();
+    let preferred = {
+        let mut s = sizes.lock().unwrap_or_else(|e| e.into_inner());
+        let current = window.outer_size().ok()?;
+        if s.preferred.is_none() || s.applied != Some(current) {
+            s.preferred = Some(current.to_logical(window.scale_factor().ok()?));
+        }
+        s.preferred?
+    };
+    let px = |v: f64| (v * scale).round() as i32;
+    let r = place_popover(
+        &anchor,
+        work,
+        (px(preferred.width), px(preferred.height)),
+        (px(POPOVER_MIN.0), px(POPOVER_MIN.1)),
+        px(POPOVER_GAP),
+    )?;
+    apply_rect(window, r);
+    Some(r)
+}
+
+fn apply_rect(window: &tauri::WebviewWindow, r: Rect) {
+    let _ = window.set_position(PhysicalPosition::new(r.left, r.top));
+    let _ = window.set_size(PhysicalSize::new(r.width() as u32, r.height() as u32));
+    // 別の倍率のモニターに移ると大きさに合わせて位置がずれることがあるので、もう一度置く
+    let _ = window.set_position(PhysicalPosition::new(r.left, r.top));
+    if let Ok(size) = window.outer_size() {
+        window.state::<Mutex<PopoverSize>>().lock().unwrap_or_else(|e| e.into_inner()).applied = Some(size);
+    }
+}
+
+fn settle_placement(window: &tauri::WebviewWindow, r: Rect) {
+    let pos = window.outer_position().ok();
+    let size = window.outer_size().ok();
+    let expected_size = PhysicalSize::new(r.width() as u32, r.height() as u32);
+    if pos != Some(PhysicalPosition::new(r.left, r.top)) || size != Some(expected_size) {
+        apply_rect(window, r);
     }
 }
 
@@ -279,7 +374,7 @@ fn setup_tray(app: &tauri::App) -> tauri::Result<()> {
         .menu(&menu)
         .show_menu_on_left_click(false)
         .on_menu_event(|app, event| match event.id.as_ref() {
-            "open" => summon(app),
+            "open" => summon(app, false),
             "refresh" => {
                 let repos = app.state::<App>().all_repos();
                 state::spawn_sync(app.clone(), repos);
@@ -289,7 +384,7 @@ fn setup_tray(app: &tauri::App) -> tauri::Result<()> {
         })
         .on_tray_icon_event(|tray, event| {
             if let TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, .. } = event {
-                summon(tray.app_handle());
+                summon(tray.app_handle(), false);
             }
         });
     if let Some(icon) = app.default_window_icon() {
@@ -317,7 +412,7 @@ fn register_hotkey(app: &tauri::App) {
     let gs = app.global_shortcut();
     if let Err(e) = gs.on_shortcut(shortcut, |app, _shortcut, event| {
         if event.state() == ShortcutState::Pressed {
-            summon(app);
+            summon(app, true);
         }
     }) {
         eprintln!("ホットキー {hotkey} を登録できませんでした: {e}");
@@ -364,6 +459,7 @@ pub fn run() {
             create_main_window(app, portable.as_deref())?;
             let state = App::open(&data_dir, drafter_os::default_platform())?;
             app.manage(state);
+            app.manage(Mutex::new(PopoverSize::default()));
             setup_tray(app)?;
             register_hotkey(app);
 
@@ -380,7 +476,7 @@ pub fn run() {
             });
 
             if std::env::var_os("PROMPT_DRAFTER_SHOW").is_some() {
-                summon(app.handle());
+                summon(app.handle(), false);
             }
             Ok(())
         })
