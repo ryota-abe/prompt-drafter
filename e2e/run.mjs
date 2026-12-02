@@ -216,6 +216,31 @@ await test("Ctrl+P で断片を検索して開く", async (page) => {
   assert.equal(await selectedTitle(page), "決済Webhookの再送設計");
 });
 
+await test("Ctrl+P は既定で作業中とアーカイブを混ぜて探し、Tab で絞り込む", async (page) => {
+  await page.click(".cm-content");
+  await page.keyboard.press("Control+p");
+  await page.waitForSelector("#switch-input:focus");
+  const pill = () => page.textContent("#switch-pills .pill.on");
+  const sections = () => page.$$eval("#switch-list .at-section", (els) => els.map((e) => e.textContent));
+  assert.equal(await pill(), "すべて");
+  assert.ok((await sections()).includes("作業中"));
+  assert.ok((await sections()).includes("アーカイブ"));
+  await page.keyboard.type("送信済み");
+  assert.deepEqual(await sections(), ["アーカイブ"]);
+  await page.keyboard.press("Tab");
+  assert.equal(await pill(), "作業中");
+  assert.equal(await page.locator(".switch-item").count(), 0);
+  await page.keyboard.press("Tab");
+  assert.equal(await pill(), "アーカイブ");
+  await page.keyboard.press("Tab");
+  assert.equal(await pill(), "すべて");
+  // アーカイブの断片を開くと、横の一覧もアーカイブ側に切り替わる
+  await page.keyboard.press("Enter");
+  await page.waitForSelector("#switcher", { state: "hidden" });
+  assert.ok((await selectedTitle(page)).startsWith("送信済みのプロンプト"));
+  assert.ok((await page.textContent(".nav-filter")).includes("作業中に戻る"));
+});
+
 await test("Ctrl+P の一覧も2段で、短い断片の2段目は日時だけを出す", async (page) => {
   await page.click(".cm-content");
   await page.keyboard.press("Control+p");
