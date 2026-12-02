@@ -591,6 +591,10 @@ function render() {
 
 // ---- Ctrl+P：断片の切り替え ----------------------------------------------------
 
+type SwitchFilter = "all" | "active" | "archived";
+const switchFilters: SwitchFilter[] = ["all", "active", "archived"];
+const switchFilterLabel: Record<SwitchFilter, string> = { all: "すべて", active: "作業中", archived: "アーカイブ" };
+
 interface SwitchItem {
   section: string;
   fragment?: Fragment;
@@ -599,7 +603,8 @@ interface SwitchItem {
 
 const switcher = {
   open: false,
-  filter: "active" as "active" | "archived",
+  // 既定は作業中もアーカイブも混ぜて探す。Tab で 作業中 → アーカイブ → すべて と絞り込む
+  filter: "all" as SwitchFilter,
   query: "",
   selected: 0,
   items: [] as SwitchItem[],
@@ -610,7 +615,7 @@ async function openSwitcher() {
   switcher.open = true;
   switcher.query = "";
   switcher.selected = 0;
-  switcher.filter = ui.filter;
+  switcher.filter = "all";
   switcher.clips = (await guard(backend.clipboardHistory(10))) ?? [];
   renderSwitcher();
   $<HTMLInputElement>("#switch-input").focus();
@@ -632,14 +637,15 @@ function switchItems(): SwitchItem[] {
   const items: SwitchItem[] = [];
   const toItem = (section: string) => (f: Fragment): SwitchItem => ({ section, fragment: f });
   const fits = (f: Fragment) => matches(q, f.displayTitle, renderLabels(f.body));
-  if (switcher.filter === "active") {
+  if (switcher.filter !== "archived") {
     for (const c of switcher.clips.filter((c) => matches(q, c)).slice(0, 3)) {
       items.push({ section: "最近コピーしたもの", clip: c });
     }
     const active = ui.fragments.filter((f) => f.status === "active" && fits(f));
     items.push(...active.filter((f) => f.pinned).map(toItem("ピン留め")));
     items.push(...active.filter((f) => !f.pinned).sort((a, b) => b.updatedAt - a.updatedAt).map(toItem("作業中")));
-  } else {
+  }
+  if (switcher.filter !== "active") {
     items.push(
       ...ui.fragments
         .filter((f) => f.status === "archived" && fits(f))
@@ -658,7 +664,7 @@ function renderSwitcher() {
   switcher.selected = Math.min(switcher.selected, Math.max(0, switcher.items.length - 1));
   const pills = $("#switch-pills");
   pills.replaceChildren(
-    ...(["active", "archived"] as const).map((k) =>
+    ...switchFilters.map((k) =>
       h(
         "button",
         {
@@ -672,7 +678,7 @@ function renderSwitcher() {
             renderSwitcher();
           },
         },
-        k === "active" ? "作業中" : "アーカイブ",
+        switchFilterLabel[k],
       ),
     ),
   );
@@ -722,7 +728,8 @@ async function openSwitchItem() {
   if (it.clip) {
     await newFragment(it.clip, true);
   } else if (it.fragment) {
-    ui.filter = switcher.filter;
+    // 横の一覧も開いた断片の側（作業中／アーカイブ）に合わせる
+    ui.filter = it.fragment.status;
     await selectFragment(it.fragment.id);
   }
 }
@@ -733,7 +740,8 @@ function switcherKey(e: KeyboardEvent) {
   else if (k === "ArrowDown") switcher.selected = Math.min(switcher.items.length - 1, switcher.selected + 1);
   else if (k === "ArrowUp") switcher.selected = Math.max(0, switcher.selected - 1);
   else if (k === "Tab") {
-    switcher.filter = switcher.filter === "active" ? "archived" : "active";
+    const i = switchFilters.indexOf(switcher.filter);
+    switcher.filter = switchFilters[(i + (e.shiftKey ? switchFilters.length - 1 : 1)) % switchFilters.length];
     switcher.selected = 0;
   } else if (k === "Enter" && e.ctrlKey) {
     const it = switcher.items[switcher.selected];
