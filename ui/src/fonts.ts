@@ -33,7 +33,7 @@ export const DEFAULT_EDITOR_FONT_SIZE = 14;
 
 /** 行の高さ（文字サイズの何倍か）の選択肢 */
 export const EDITOR_LINE_HEIGHTS = [1.2, 1.4, 1.6, 1.8, 2, 2.2, 2.4];
-export const DEFAULT_EDITOR_LINE_HEIGHT = 2;
+export const DEFAULT_EDITOR_LINE_HEIGHT = 1.4;
 
 /** 保存されている値を一覧の名前に直す。一覧にない値や空は既定（null）として扱う */
 export function normalizeEditorFont(family: string | null | undefined): string | null {

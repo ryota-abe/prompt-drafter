@@ -36,7 +36,7 @@
   --editor-font: var(--sans);
   --editor-font-size: 14px;
   /* エディタ本文の行の高さ（文字サイズの何倍か）。表示設定で変えられる */
-  --editor-line-height: 2;
+  --editor-line-height: 1.4;
   color-scheme: light;
 }
 

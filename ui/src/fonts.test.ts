@@ -39,15 +39,15 @@ describe("fonts", () => {
 
   it("行の高さは一覧の値だけを受け付け、既定と同じなら null にする", () => {
     expect(normalizeEditorLineHeight(1.6)).toBe(1.6);
-    expect(normalizeEditorLineHeight("1.4")).toBe(1.4);
-    expect(normalizeEditorLineHeight(2)).toBeNull();
-    expect(normalizeEditorLineHeight("2.0")).toBeNull();
+    expect(normalizeEditorLineHeight("2")).toBe(2);
+    expect(normalizeEditorLineHeight(1.4)).toBeNull();
+    expect(normalizeEditorLineHeight("1.40")).toBeNull();
     expect(normalizeEditorLineHeight(1.5)).toBeNull();
     expect(normalizeEditorLineHeight("1; color: red")).toBeNull();
     expect(normalizeEditorLineHeight("")).toBeNull();
-    expect(editorLineHeightCss(null)).toBe("2");
+    expect(editorLineHeightCss(null)).toBe("1.4");
     expect(editorLineHeightCss(1.6)).toBe("1.6");
-    expect(editorLineHeightCss(9)).toBe("2");
+    expect(editorLineHeightCss(9)).toBe("1.4");
   });
 
   it("バックエンドから来た値をまとめて正規化する", () => {

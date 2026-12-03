@@ -398,10 +398,10 @@ await test("表示設定をキャンセルすると元のフォントと文字�
 const editorLineHeight = (page) => page.evaluate(() => getComputedStyle(document.querySelector("#editor .cm-scroller")).lineHeight);
 
 await test("表示設定でエディタの行の高さを変える", async (page) => {
-  // 既定は文字サイズの 2 倍
-  assert.equal(await editorLineHeight(page), "28px");
+  // 既定は文字サイズの 1.4 倍
+  assert.equal(await editorLineHeight(page), "19.6px");
   await openDisplay(page);
-  assert.equal(await page.inputValue("#editor-line-height"), "2");
+  assert.equal(await page.inputValue("#editor-line-height"), "1.4");
   await page.selectOption("#editor-line-height", "1.6");
   // 選んだ時点でエディタとプレビューにも反映する
   assert.equal(await editorLineHeight(page), "22.4px");
