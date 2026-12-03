@@ -745,6 +745,8 @@ export function createEditor(parent: HTMLElement, opts: EditorOptions): DraftEdi
   let histRef: HistoryPopup | null = null;
   let ghostRef: { ghost: ShownGhost | null; list: PredictList; dismiss(): void } | null = null;
   const predictOpen = () => !!ghostRef?.list.open && !!ghostRef.ghost;
+  /** ゴーストテキストが出ているか（区切りの直後の予測は一覧を開かずゴーストテキストだけを出す） */
+  const ghostShown = () => !!ghostRef?.ghost;
   const hist = opts.history;
   const histPopup = ViewPlugin.define((view) => {
     histRef = hist ? new HistoryPopup(view, hist, () => !!popupRef?.active) : null;
@@ -903,10 +905,11 @@ export function createEditor(parent: HTMLElement, opts: EditorOptions): DraftEdi
       // Ctrl+Space は IME の切り替えに使っている環境があるので Ctrl+J でも開く
       { key: "Ctrl-Space", run: openCompletion },
       { key: "Ctrl-j", run: openCompletion },
+      // 一覧を開かずゴーストテキストだけを出しているときも、Esc はそれを消すだけにする（小窓は隠さない）
       {
         key: "Escape",
         run: (v) =>
-          refOpen() ? (popupRef!.dismiss(), true) : histOpen() ? (closeHistory(v), true) : predictOpen() ? (ghostRef!.dismiss(), true) : false,
+          refOpen() ? (popupRef!.dismiss(), true) : histOpen() ? (closeHistory(v), true) : ghostShown() ? (ghostRef!.dismiss(), true) : false,
       },
     ]),
   );
@@ -952,11 +955,11 @@ export function createEditor(parent: HTMLElement, opts: EditorOptions): DraftEdi
       view.dispatch({ selection: { anchor: clamp(anchor), head: clamp(head) }, scrollIntoView: true });
     },
     focus: () => view.focus(),
-    popupOpen: () => !!popupRef?.open || histOpen() || predictOpen(),
+    popupOpen: () => !!popupRef?.open || histOpen() || ghostShown(),
     closePopup: () => {
       popupRef?.dismiss();
       histRef?.close();
-      if (predictOpen()) ghostRef!.dismiss();
+      if (ghostShown()) ghostRef!.dismiss();
     },
     refreshGhost: () => view.dispatch({ effects: refreshGhost.of(null) }),
     setWrap(on) {

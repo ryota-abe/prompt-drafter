@@ -542,6 +542,13 @@ await test("過去の断片から次の文節をゴーストテキストで出�
   await page.keyboard.press("Tab");
   assert.equal(await text(page), "現状の Playwright ");
   assert.equal(await ghost(page), "構成を");
+  // 区切りの直後のゴーストテキスト（一覧は開かない）も、Esc で消すだけで小窓は隠さない
+  await page.keyboard.press("Escape");
+  assert.equal(await ghost(page), null);
+  assert.equal(await hiddenCount(page), 0);
+  await page.keyboard.press("Backspace");
+  await page.keyboard.type(" ");
+  assert.equal(await ghost(page), "構成を");
   await page.keyboard.press("Tab");
   assert.equal(await ghost(page), "踏まえて、");
   await page.keyboard.press("Control+ArrowRight");
