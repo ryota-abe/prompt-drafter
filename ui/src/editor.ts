@@ -1,6 +1,7 @@
 // CodeMirror 6 のエディタ。参照トークンをチップで表示し、`@` で参照を、`/` でスキルを補完する。
 // 過去の入力（断片、クリップボード履歴）からは、文節単位の予測（ゴーストテキストと候補の一覧、↑↓・Enter・Tab）と
 // 一覧（Ctrl+Space）で補完する。
+// 3 つの一覧は同時には出さず（`@`・`/` を優先）、見た目とキー操作（↑↓ で選ぶ、Tab・Enter で確定、←→ で種類、Esc で閉じる）をそろえる。
 
 import { Compartment, EditorSelection, EditorState, Prec, StateEffect, StateField, type Text, type Transaction } from "@codemirror/state";
 import {
@@ -164,11 +165,17 @@ export interface HistoryOptions {
   onExclude: (text: string) => void;
 }
 
+/**
+ * `@` と `/` の候補の一覧。見た目とキー操作は Ctrl+Space の一覧にそろえる
+ * （↑↓ で選び Tab・Enter で確定、←→ で種類を切り替え、Esc で閉じる。Shift+Enter で断片にも保存）。
+ */
 class AtPopup {
   active: AtQuery | null = null;
   items: Candidate[] = [];
   selected = 0;
   dismissedAt: number | null = null;
+  /** Ctrl+Space で開いた `/` の位置（スキルが見つからなくても「候補がありません」と出す） */
+  forcedAt: number | null = null;
   seq = 0;
   timer: number | undefined;
   dom: HTMLElement;
@@ -178,7 +185,7 @@ class AtPopup {
     readonly view: EditorView,
     readonly opts: EditorOptions,
   ) {
-    this.dom = h("div", { class: "at-popup", role: "listbox", hidden: true });
+    this.dom = h("div", { class: "at-popup ref-popup", role: "listbox", "aria-label": "参照とスキル", hidden: true });
     this.dom.addEventListener("mousedown", (e) => e.preventDefault());
     document.body.appendChild(this.dom);
   }
@@ -191,7 +198,7 @@ class AtPopup {
   update(u: ViewUpdate) {
     if (!u.docChanged && !u.selectionSet && !u.focusChanged) return;
     const raw = this.compute(u.state);
-    if (!raw) this.dismissedAt = null;
+    if (!raw) this.dismissedAt = this.forcedAt = null;
     const q = raw && raw.from !== this.dismissedAt && u.view.hasFocus ? raw : null;
     if (!q) {
       this.close();
@@ -201,6 +208,17 @@ class AtPopup {
     this.active = q;
     if (!prev || prev.letter !== q.letter || prev.query !== q.query || prev.from !== q.from || prev.slash !== q.slash) this.fetch();
     else this.position();
+  }
+
+  /** Ctrl+Space：カーソルが `@`・`/` の補完の中にあれば（Esc で閉じたあとでも）開き直す */
+  trigger(): boolean {
+    const q = this.compute(this.view.state);
+    if (!q) return false;
+    this.dismissedAt = null;
+    this.forcedAt = q.from;
+    this.active = q;
+    this.fetch();
+    return true;
   }
 
   compute(state: EditorState): AtQuery | null {
@@ -241,6 +259,7 @@ class AtPopup {
 
   dismiss() {
     if (this.active) this.dismissedAt = this.active.from;
+    this.forcedAt = null;
     this.close();
   }
 
@@ -290,8 +309,8 @@ class AtPopup {
   render() {
     const q = this.active;
     if (!q) return;
-    // `/` はパスや区切りとしてもよく打つので、スキルが見つからないときは何も出さない
-    if (q.slash && !this.items.length) {
+    // `/` はパスや区切りとしてもよく打つので、スキルが見つからないときは何も出さない（Ctrl+Space で開いたときは出す）
+    if (q.slash && !this.items.length && this.forcedAt !== q.from) {
       this.dom.hidden = true;
       return;
     }
@@ -325,12 +344,8 @@ class AtPopup {
       const msg = this.loading ? "検索中…" : this.opts.syncing() ? "リポジトリを取得中です。しばらくお待ちください" : "候補がありません";
       list.append(h("div", { class: "at-empty" }, msg));
     }
-    const foot = h("div", { class: "at-foot" }, [
-      h("span", {}, "Enter 挿入"),
-      h("span", {}, "Shift+Enter 断片にも保存"),
-      h("span", {}, "Tab 種類を切替"),
-    ]);
-    this.dom.replaceChildren(tabs, list, foot);
+    this.dom.classList.toggle("all-kinds", q.letter === null);
+    this.dom.replaceChildren(tabs, list, suggestFoot("Enter 確定", ["←→ 種類", "Shift+Enter 断片にも保存"]));
     this.dom.hidden = false;
     this.position();
   }
@@ -373,7 +388,7 @@ class AtPopup {
   }
 
   position() {
-    if (this.active) placePopup(this.view, this.dom, this.active.from);
+    if (this.active) placeSuggest(this.view, this.dom, this.active.from, this.view.state.selection.main.head);
   }
 
   destroy() {
@@ -381,56 +396,38 @@ class AtPopup {
   }
 }
 
-/** 候補のポップアップを pos の下（入らなければ上）に置く */
-function placePopup(view: EditorView, dom: HTMLElement, pos: number) {
-  view.requestMeasure({
-    read: (v) => v.coordsAtPos(pos),
-    write: (coords) => {
-      if (!coords) return;
-      const width = Math.min(520, window.innerWidth - 16);
-      const left = Math.max(8, Math.min(coords.left - 12, window.innerWidth - width - 8));
-      const below = window.innerHeight - coords.bottom - 8;
-      const above = coords.top - 8;
-      dom.style.width = `${width}px`;
-      dom.style.left = `${left}px`;
-      if (below >= 180 || below >= above) {
-        dom.style.top = `${coords.bottom + 4}px`;
-        dom.style.bottom = "";
-        dom.style.maxHeight = `${Math.max(120, below)}px`;
-      } else {
-        dom.style.top = "";
-        dom.style.bottom = `${window.innerHeight - coords.top + 4}px`;
-        dom.style.maxHeight = `${Math.max(120, above)}px`;
-      }
-    },
-  });
-}
-
 // ---- 過去の入力からの補完 -------------------------------------------------------
 
 /**
- * 予測の候補の一覧と Ctrl+Space の一覧を同じ位置に出す。
- * 左端は打ちかけの語の先頭（anchor）にそろえ、カーソルの行の下（入らなければ上）に置く。
+ * `@`・`/` の一覧、予測の候補の一覧、Ctrl+Space の一覧を同じように置く。
+ * 左端は打ちかけの語の先頭（anchor）にそろえ、カーソルの行の下（入らなければ上の広い方）に置く。
+ * どちらにも収まらなければ、置いた側の高さに縮める（一覧の中をスクロールする）。
  */
 function placeSuggest(view: EditorView, dom: HTMLElement, anchor: number, cursor: number) {
   view.requestMeasure({
     read: (v) => ({ at: v.coordsAtPos(anchor), cur: v.coordsAtPos(cursor) }),
     write: ({ at, cur }) => {
       if (!at || !cur) return;
+      dom.style.maxHeight = "";
       const r = dom.getBoundingClientRect();
       dom.style.left = `${Math.max(8, Math.min(at.left - 10, window.innerWidth - r.width - 8))}px`;
-      if (window.innerHeight - cur.bottom - 8 >= r.height + 4 || cur.top < r.height + 12) {
+      const below = window.innerHeight - cur.bottom - 12;
+      const above = cur.top - 12;
+      const down = below >= r.height || below >= above;
+      if (down) {
         dom.style.top = `${cur.bottom + 4}px`;
         dom.style.bottom = "";
       } else {
         dom.style.top = "";
         dom.style.bottom = `${window.innerHeight - cur.top + 4}px`;
       }
+      const room = down ? below : above;
+      if (room < r.height) dom.style.maxHeight = `${Math.max(80, room)}px`;
     },
   });
 }
 
-/** 一覧の下に出すキーの案内。予測の一覧と Ctrl+Space の一覧で並びをそろえる */
+/** 一覧の下に出すキーの案内。3 つの一覧で並びをそろえる */
 function suggestFoot(enter: string, extra: string[] = []) {
   return h("div", { class: "at-foot" }, ["Tab 確定", enter, ...extra, "Esc 閉じる"].map((t) => h("span", {}, t)));
 }
@@ -541,6 +538,8 @@ class HistoryPopup {
   constructor(
     readonly view: EditorView,
     readonly history: HistoryOptions,
+    /** `@`・`/` の補完の最中か（そちらを優先して、この一覧は閉じる） */
+    readonly refActive: () => boolean,
   ) {
     this.dom = h("div", { class: "at-popup suggest-popup hist-popup", role: "listbox", "aria-label": "過去の入力", hidden: true });
     this.dom.addEventListener("mousedown", (e) => e.preventDefault());
@@ -565,7 +564,7 @@ class HistoryPopup {
     if (!this.active) return;
     if (u.docChanged) this.active.from = u.changes.mapPos(this.active.from, -1);
     if (!u.docChanged && !u.selectionSet && !u.focusChanged) return;
-    if (!u.view.hasFocus) return this.close();
+    if (!u.view.hasFocus || this.refActive()) return this.close();
     const sel = u.state.selection.main;
     const line = u.state.doc.lineAt(sel.head);
     if (!sel.empty || sel.head < this.active.from || this.active.from < line.from) return this.close();
@@ -748,7 +747,7 @@ export function createEditor(parent: HTMLElement, opts: EditorOptions): DraftEdi
   const predictOpen = () => !!ghostRef?.list.open && !!ghostRef.ghost;
   const hist = opts.history;
   const histPopup = ViewPlugin.define((view) => {
-    histRef = hist ? new HistoryPopup(view, hist) : null;
+    histRef = hist ? new HistoryPopup(view, hist, () => !!popupRef?.active) : null;
     return { update: (u: ViewUpdate) => histRef?.update(u), destroy: () => histRef?.destroy() };
   });
   const requestGhost = (view: EditorView) => setTimeout(() => view.dispatch({ effects: refreshGhost.of(null) }));
@@ -854,9 +853,16 @@ export function createEditor(parent: HTMLElement, opts: EditorOptions): DraftEdi
     view.dispatch({ effects: selectPredict.of(g.armed || d < 0 ? g.selected + d : g.selected + 1) });
     return true;
   };
-  const openHistory = (view: EditorView) => {
-    if (!histRef || popupRef?.open) return false;
-    if (!histRef.show()) return false;
+  const refOpen = () => !!popupRef?.open;
+  const histOpen = () => !refOpen() && !!histRef?.open;
+  /** Ctrl+Space：`@`・`/` の補完の中ならその一覧を、それ以外なら過去の入力の一覧を開く */
+  const openCompletion = (view: EditorView) => {
+    if (popupRef?.trigger()) {
+      histRef?.close();
+      view.dispatch({ effects: refreshGhost.of(null) });
+      return true;
+    }
+    if (!histRef?.show()) return false;
     view.dispatch({ effects: refreshGhost.of(null) });
     return true;
   };
@@ -864,34 +870,44 @@ export function createEditor(parent: HTMLElement, opts: EditorOptions): DraftEdi
     histRef?.close();
     view.dispatch({ effects: refreshGhost.of(null) });
   };
-  const histOpen = () => !!histRef?.open;
-  const historyKeys = Prec.highest(
+  // 3 つの一覧のキー操作。開いているのは 1 つだけで、`@`・`/` の一覧、Ctrl+Space の一覧、予測の一覧の順に見る
+  const completionKeys = Prec.highest(
     keymap.of([
-      { key: "ArrowDown", run: (v) => (histOpen() ? (histRef!.move(1), true) : movePredict(v, 1)) },
-      { key: "ArrowUp", run: (v) => (histOpen() ? (histRef!.move(-1), true) : movePredict(v, -1)) },
-      { key: "Enter", run: (v) => (histOpen() && histRef!.items.length ? (histRef!.accept(), true) : predictOpen() && !!ghostRef!.ghost?.armed && acceptGhost(v, true)) },
+      { key: "ArrowDown", run: (v) => (refOpen() ? (popupRef!.move(1), true) : histOpen() ? (histRef!.move(1), true) : movePredict(v, 1)) },
+      { key: "ArrowUp", run: (v) => (refOpen() ? (popupRef!.move(-1), true) : histOpen() ? (histRef!.move(-1), true) : movePredict(v, -1)) },
+      {
+        key: "Enter",
+        run: (v) =>
+          refOpen()
+            ? !!popupRef!.items.length && (popupRef!.accept(false), true)
+            : histOpen()
+              ? !!histRef!.items.length && (histRef!.accept(), true)
+              : predictOpen() && !!ghostRef!.ghost?.armed && acceptGhost(v, true),
+      },
+      { key: "Shift-Enter", run: () => (refOpen() && popupRef!.items.length ? (popupRef!.accept(true), true) : false) },
+      // Tab はどの一覧でも選んでいる候補を確定する（候補がなければ何もしない）
+      {
+        key: "Tab",
+        run: (v) =>
+          refOpen()
+            ? (popupRef!.items.length && popupRef!.accept(false), true)
+            : histOpen()
+              ? (histRef!.items.length && histRef!.accept(), true)
+              : acceptGhost(v, true),
+      },
+      // 種類は ←→ で切り替える
+      { key: "ArrowRight", run: () => (refOpen() ? (popupRef!.cycleKind(1), true) : histOpen() ? (histRef!.cycleKind(1), true) : false) },
+      { key: "ArrowLeft", run: () => (refOpen() ? (popupRef!.cycleKind(-1), true) : histOpen() ? (histRef!.cycleKind(-1), true) : false) },
       { key: "Shift-Delete", run: () => (histOpen() ? (histRef!.exclude(), true) : false) },
-      // Tab はどちらの一覧でも選んでいる候補を確定する。Ctrl+Space の一覧の種類は ←→ で切り替える
-      { key: "Tab", run: (v) => (histOpen() ? (histRef!.items.length && histRef!.accept(), true) : acceptGhost(v, true)) },
-      { key: "ArrowRight", run: () => (histOpen() ? (histRef!.cycleKind(1), true) : false) },
-      { key: "ArrowLeft", run: () => (histOpen() ? (histRef!.cycleKind(-1), true) : false) },
       { key: "Ctrl-ArrowRight", mac: "Alt-ArrowRight", run: (v) => acceptGhost(v, false) },
       // Ctrl+Space は IME の切り替えに使っている環境があるので Ctrl+J でも開く
-      { key: "Ctrl-Space", run: openHistory },
-      { key: "Ctrl-j", run: openHistory },
-      { key: "Escape", run: (v) => (histOpen() ? (closeHistory(v), true) : predictOpen() ? (ghostRef!.dismiss(), true) : false) },
-    ]),
-  );
-
-  const popupKeys = Prec.highest(
-    keymap.of([
-      { key: "ArrowDown", run: () => (popupRef?.open ? (popupRef.move(1), true) : false) },
-      { key: "ArrowUp", run: () => (popupRef?.open ? (popupRef.move(-1), true) : false) },
-      { key: "Enter", run: () => (popupRef?.open && popupRef.items.length ? (popupRef.accept(false), true) : false) },
-      { key: "Shift-Enter", run: () => (popupRef?.open && popupRef.items.length ? (popupRef.accept(true), true) : false) },
-      { key: "Tab", run: () => (popupRef?.open ? (popupRef.cycleKind(1), true) : false) },
-      { key: "Shift-Tab", run: () => (popupRef?.open ? (popupRef.cycleKind(-1), true) : false) },
-      { key: "Escape", run: () => (popupRef?.open ? (popupRef.dismiss(), true) : false) },
+      { key: "Ctrl-Space", run: openCompletion },
+      { key: "Ctrl-j", run: openCompletion },
+      {
+        key: "Escape",
+        run: (v) =>
+          refOpen() ? (popupRef!.dismiss(), true) : histOpen() ? (closeHistory(v), true) : predictOpen() ? (ghostRef!.dismiss(), true) : false,
+      },
     ]),
   );
   // 折り返しは断片を切り替えても（setDoc で状態を作り直しても）引き継ぐ
@@ -900,8 +916,7 @@ export function createEditor(parent: HTMLElement, opts: EditorOptions): DraftEdi
   const wrapExt = () => (wrap ? EditorView.lineWrapping : []);
   const extensions = () => [
     history(),
-    historyKeys,
-    popupKeys,
+    completionKeys,
     keymap.of([...defaultKeymap.filter((b) => b.key !== "Mod-Enter"), ...historyKeymap]),
     wrapping.of(wrapExt()),
     placeholder("1行目がタイトルになります。@ で参照・断片、/ でスキルを挿入"),
