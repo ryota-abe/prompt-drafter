@@ -571,7 +571,7 @@ body.expanded #editor .cm-content {
   margin-left: 16px;
 }
 
-/* ---- @ 補完 ---- */
+/* ---- 補完の一覧（@・/、予測、Ctrl+Space で見た目をそろえる） ---- */
 .at-popup {
   position: fixed;
   z-index: 40;
@@ -584,8 +584,29 @@ body.expanded #editor .cm-content {
   display: flex;
   flex-direction: column;
   overflow: hidden;
+  max-width: min(480px, calc(100vw - 16px));
+  max-height: 260px;
 }
 .at-popup[hidden] {
+  display: none;
+}
+/* @・/ の一覧は、絞り込んでも列が動かないよう幅を固定する */
+.ref-popup {
+  width: min(480px, calc(100vw - 16px));
+}
+/* キーの案内と種類のタブで幅が変わらないよう、幅は候補だけで決める（収まらなければ折り返す） */
+.at-popup .at-foot,
+.at-popup .at-tabs {
+  width: 0;
+  min-width: 100%;
+  box-sizing: border-box;
+}
+/* キーの案内はマウスを載せたときだけ出す */
+.at-popup:not(:hover) .at-foot {
+  display: none;
+}
+/* 「すべて」のあいだは種類のタブを出さない（マウスを載せると出す） */
+.at-popup.all-kinds:not(:hover) .at-tabs {
   display: none;
 }
 .at-tabs {
@@ -622,7 +643,7 @@ body.expanded #editor .cm-content {
   display: flex;
   gap: 8px;
   align-items: center;
-  padding: 6px 10px;
+  padding: 4px 10px;
   cursor: pointer;
 }
 .at-item.selected {
@@ -740,15 +761,10 @@ body.expanded #editor .cm-content {
   opacity: 0.75;
   pointer-events: none;
 }
-/* 予測の候補の一覧と Ctrl+Space の一覧（見た目をそろえる） */
+/* 予測の候補の一覧と Ctrl+Space の一覧は、候補の長さに合わせた幅にする */
 .suggest-popup {
   width: auto;
   min-width: 240px;
-  max-width: min(480px, calc(100vw - 16px));
-  max-height: 240px;
-}
-.suggest-popup .at-item {
-  padding: 4px 10px;
 }
 .suggest-popup .at-label {
   flex: 1;
@@ -763,21 +779,6 @@ body.expanded #editor .cm-content {
 /* 打った部分は薄く、確定すると入る続きを濃く出す */
 .pl-typed {
   color: var(--muted);
-}
-/* キーの案内と種類のタブで幅が変わらないよう、幅は候補だけで決める（収まらなければ折り返す） */
-.suggest-popup .at-foot,
-.suggest-popup .at-tabs {
-  width: 0;
-  min-width: 100%;
-  box-sizing: border-box;
-}
-/* キーの案内はマウスを載せたときだけ出す */
-.suggest-popup:not(:hover) .at-foot {
-  display: none;
-}
-/* 「すべて」のあいだは種類のタブを出さない（マウスを載せると出す） */
-.hist-popup.all-kinds:not(:hover) .at-tabs {
-  display: none;
 }
 /* ↑↓ で選ぶまでは、1 番目は Tab で確定する候補として薄く示す */
 .predict-list .at-item.selected:not(.armed) {

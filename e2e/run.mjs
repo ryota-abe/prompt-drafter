@@ -87,19 +87,76 @@ await test("@c はコミットを git log --graph のようなツリーで出す
   assert.deepEqual(labels, ["a1b2c3d", "9f8e7d6", "4c5d6e7"]);
 });
 
-await test("Tab で種類を切り替え、Esc で閉じる", async (page) => {
+await test("←→ で種類を切り替え、Tab でも確定し、Esc で閉じる（Ctrl+Space の一覧と同じ操作）", async (page) => {
   await page.click(".cm-content");
   await page.keyboard.press("Control+End");
+  await page.mouse.move(0, 0);
   await page.keyboard.type("@");
-  await page.waitForSelector(".at-tab.on");
-  assert.equal(await page.textContent(".at-tab.on"), "すべて");
-  await page.keyboard.press("Tab");
-  await page.waitForFunction(() => document.querySelector(".at-tab.on")?.textContent === "b ブランチ");
+  await page.waitForSelector(".ref-popup .at-item");
+  // 「すべて」のあいだは種類のタブとキーの案内を出さず、マウスを載せたときだけ出す
+  assert.equal(await page.isVisible(".ref-popup .at-tabs"), false);
+  assert.equal(await page.isVisible(".ref-popup .at-foot"), false);
+  assert.equal(await page.textContent(".ref-popup .at-tab.on"), "すべて");
+  await page.keyboard.press("ArrowRight");
+  await page.waitForFunction(() => document.querySelector(".ref-popup .at-tab.on")?.textContent === "b ブランチ");
   assert.ok((await doc(page)).endsWith("@b "));
+  // 種類で絞っているあいだはタブを出す
+  assert.equal(await page.isVisible(".ref-popup .at-tabs"), true);
+  await page.keyboard.press("ArrowLeft");
+  await page.waitForFunction(() => document.querySelector(".ref-popup .at-tab.on")?.textContent === "すべて");
+  await page.keyboard.press("ArrowLeft");
+  await page.waitForFunction(() => document.querySelector(".ref-popup .at-tab.on")?.textContent === "n 断片");
+  await page.keyboard.press("ArrowRight");
+  await page.keyboard.press("ArrowRight");
+  await page.waitForFunction(() => document.querySelector(".ref-popup .at-tab.on")?.textContent === "b ブランチ");
   await page.keyboard.press("Escape");
-  await page.waitForSelector(".at-popup", { state: "hidden" });
+  await page.waitForSelector(".ref-popup", { state: "hidden" });
   // 閉じても文字はそのまま
   assert.ok((await doc(page)).endsWith("@b "));
+  // Ctrl+Space で開き直し、Tab で確定する
+  await page.keyboard.press("Control+Space");
+  await page.waitForSelector(".ref-popup .at-item");
+  const first = await page.textContent(".ref-popup .at-item.selected .at-label");
+  const before = await page.locator(".cm-content .chip", { hasText: first }).count();
+  await page.keyboard.press("Tab");
+  await page.waitForSelector(".ref-popup", { state: "hidden" });
+  assert.equal(await page.locator(".cm-content .chip", { hasText: first }).count(), before + 1);
+  assert.ok(!(await doc(page)).includes("@b"));
+});
+
+await test("@・/ の一覧と Ctrl+Space の一覧を同時に出さない", async (page) => {
+  const shown = () => page.$$eval(".at-popup:not([hidden])", (els) => els.map((e) => (e.classList.contains("ref-popup") ? "ref" : e.classList.contains("hist-popup") ? "hist" : "predict")));
+  await page.click(".cm-content");
+  await page.keyboard.press("Control+End");
+  await page.keyboard.press("Enter");
+  // Ctrl+Space の一覧を開いたまま / や @ を打つと、そちらに切り替える
+  await page.keyboard.press("Control+Space");
+  await page.waitForSelector(".hist-popup:not([hidden])");
+  await page.keyboard.type("/rev");
+  await page.waitForSelector(".ref-popup .at-item");
+  assert.deepEqual(await shown(), ["ref"]);
+  await page.keyboard.press("Escape");
+  await page.waitForSelector(".ref-popup", { state: "hidden" });
+  // Esc で閉じたあとの Ctrl+Space は、/ の一覧を開き直す（過去の入力の一覧は出さない）
+  await page.keyboard.press("Control+Space");
+  await page.waitForSelector(".ref-popup .at-item");
+  assert.deepEqual(await shown(), ["ref"]);
+  await page.keyboard.press("Escape");
+  await page.keyboard.press("Enter");
+  await page.keyboard.press("Control+Space");
+  await page.waitForSelector(".hist-popup:not([hidden])");
+  await page.keyboard.type("@");
+  await page.waitForSelector(".ref-popup .at-item");
+  assert.deepEqual(await shown(), ["ref"]);
+  await page.keyboard.press("Escape");
+  // 該当するスキルがない / で Ctrl+Space を押すと、/ の一覧に「候補がありません」と出す
+  await page.keyboard.press("Enter");
+  await page.keyboard.type("/zzz");
+  await page.waitForTimeout(150);
+  assert.deepEqual(await shown(), []);
+  await page.keyboard.press("Control+Space");
+  await page.waitForSelector(".ref-popup .at-empty");
+  assert.deepEqual(await shown(), ["ref"]);
 });
 
 await test("/ でスキルを検索し、スラッシュ付きで挿入する", async (page) => {
@@ -708,7 +765,7 @@ await test("上下キーで端に着く前にスクロールし、カーソル�
 await test("一覧の上下キーでも端に着く前にスクロールする", async (page) => {
   await page.click(".cm-content");
   await page.keyboard.press("Control+End");
-  await page.keyboard.type("@f ");
+  await page.keyboard.type("@");
   await page.waitForSelector(".at-item");
   const n = await page.locator(".at-popup .at-item").count();
   const state = () =>

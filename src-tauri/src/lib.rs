@@ -11,7 +11,7 @@ use state::{App, AppStateView, CallerInputView, FragmentView, RepoStatus, SendMo
 use std::path::Path;
 use std::sync::Mutex;
 use std::time::Duration;
-use tauri::menu::{Menu, MenuItem};
+use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Emitter, LogicalSize, Manager, PhysicalPosition, PhysicalSize, State, WindowEvent};
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutState};
@@ -380,9 +380,13 @@ fn setup_tray(app: &tauri::App) -> tauri::Result<()> {
     let open = MenuItem::with_id(app, "open", "開く", true, None::<&str>)?;
     let refresh = MenuItem::with_id(app, "refresh", "リポジトリを今すぐ取得", true, None::<&str>)?;
     let quit = MenuItem::with_id(app, "quit", "終了", true, None::<&str>)?;
-    let menu = Menu::with_items(app, &[&open, &refresh, &quit])?;
+    // どのビルドを使っているか分かるよう、exe と同じバージョンを出す（押せない項目）
+    let version = format!("バージョン {}", app.package_info().version);
+    let about = MenuItem::with_id(app, "version", &version, false, None::<&str>)?;
+    let separator = PredefinedMenuItem::separator(app)?;
+    let menu = Menu::with_items(app, &[&open, &refresh, &separator, &about, &quit])?;
     let mut tray = TrayIconBuilder::with_id("main")
-        .tooltip("プロンプト下書き")
+        .tooltip(format!("プロンプト下書き {}", app.package_info().version))
         .menu(&menu)
         .show_menu_on_left_click(false)
         .on_menu_event(|app, event| match event.id.as_ref() {
