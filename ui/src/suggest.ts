@@ -3,7 +3,8 @@
 // - 予測（Tab）：スマホの予測入力のように、文節を単位にした候補を複数出す。直前の文節（最大 3 つ）が同じところに
 //   続いていたものを上にする。ブランチ名・ファイル・識別子などは、文字列が違っても種類が同じなら前の語として一致させる。
 //   打ちかけの文節があればその続きを、文節の区切りの直後なら次の文節を出す。
-// - 一覧（Ctrl+Space）：今打っている語を含む単語・言い回し・URL を部分一致で出す。
+// - 一覧（Ctrl+Space）：今打っている語を含む単語・言い回し・URL を部分一致で出す。日本語は空白で区切らないので、
+//   打った語の末尾の 1 文節、2 文節…と検索語を変えて探し、長い検索語で一致したものを上にする。
 //
 // 英字の大文字・小文字は区別せずに探す（同じ大小で一致したものを上にする）。
 
@@ -33,7 +34,9 @@ export interface Ghost {
 export interface SuggestItem {
   kind: SuggestKind;
   text: string;
-  /** text の中で検索語と一致した位置（検索語が空なら -1） */
+  /** 一致した検索語（打った語の末尾の何文節か。確定するとここを置き換える） */
+  query: string;
+  /** text の中で query と一致した位置（検索語が空なら -1） */
   match: number;
   /** 出てくる断片・クリップボードの項目の数 */
   count: number;
@@ -425,30 +428,41 @@ export class SuggestIndex {
   }
 
   /**
-   * 一覧。query を含む単語・言い回し・URL を出す（kind が null なら種類ごとに少しずつ、KIND_ORDER の順）。
-   * query が空なら新しい順。言い回しは 2 つ以上の出所に出るものだけ。
+   * 一覧。typed（打っている語）を含む単語・言い回し・URL を出す（kind が null なら種類ごとに少しずつ、KIND_ORDER の順）。
+   * typed の末尾の文節の連なり（listQueries）を検索語にし、長い検索語で一致したものを上にする。
+   * typed が空なら新しい順。
    */
-  list(query: string, kind: SuggestKind | null, extra?: string, limit = 30): SuggestItem[] {
-    const q = asciiLower(query);
+  list(typed: string, kind: SuggestKind | null, extra?: string, limit = 30): SuggestItem[] {
+    const queries = listQueries(typed);
+    const lowers = queries.map(asciiLower);
     const agg = new Map<string, SuggestItem>();
     for (const src of this.allSources(extra)) {
       for (const [text, k] of itemsOf(src)) {
         if (kind && k !== kind) continue;
-        if (text === query) continue;
-        const match = q ? asciiLower(text).indexOf(q) : -1;
-        if (q && match < 0) continue;
         const key = k + "\0" + text;
         const it = agg.get(key);
         if (it) {
           it.count++;
           it.time = Math.max(it.time, src.meta.time);
           it.pinned ||= src.meta.pinned;
-        } else agg.set(key, { kind: k, text, match, count: 1, time: src.meta.time, pinned: src.meta.pinned });
+          continue;
+        }
+        // 打ったものと同じ（確定しても変わらない）ものは出さない
+        if (queries.includes(text)) continue;
+        let qi = 0;
+        let match = -1;
+        if (typed) {
+          const lt = asciiLower(text);
+          for (; qi < lowers.length; qi++) if ((match = lt.indexOf(lowers[qi])) >= 0) break;
+          if (match < 0) continue;
+        }
+        agg.set(key, { kind: k, text, query: queries[qi], match, count: 1, time: src.meta.time, pinned: src.meta.pinned });
       }
     }
-    const items = [...agg.values()].filter((it) => !(it.kind === "phrase" && it.count < 2) && !this.isExcludedItem(it));
+    const items = [...agg.values()].filter((it) => !this.isExcludedItem(it));
     items.sort((a, b) => {
-      if (q) {
+      if (typed) {
+        if (a.query.length !== b.query.length) return b.query.length - a.query.length;
         const pa = +(a.match === 0);
         const pb = +(b.match === 0);
         if (pa !== pb) return pb - pa;
@@ -541,6 +555,20 @@ export function listQueryFrom(lineBefore: string): number {
     i--;
   }
   return i;
+}
+
+/**
+ * 一覧の検索語。打っている語（listQueryFrom から）の、末尾の 1 文節、2 文節…の連なりを長い順に。
+ * 「今日はテストを実」→ ["今日はテストを実", "テストを実", "実"]
+ */
+export function listQueries(typed: string): string[] {
+  if (!typed) return [""];
+  const out: string[] = [];
+  for (const p of phrases(typed)) {
+    const q = typed.slice(p.from);
+    if (q && !out.includes(q)) out.push(q);
+  }
+  return out.length ? out : [typed];
 }
 
 /** 検索語として続けられる文字か（空白・句読点で一覧を閉じる） */

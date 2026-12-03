@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { SuggestIndex, extractUrls, extractWords, insertText, listQueryFrom, nextWordLength } from "./suggest";
+import { KIND_ORDER, SuggestIndex, extractUrls, extractWords, insertText, listQueries, listQueryFrom, nextWordLength } from "./suggest";
 
 const meta = (time = 1, pinned = false) => ({ time, pinned });
 
@@ -136,11 +136,11 @@ describe("list", () => {
   it("部分一致で単語・言い回し・URL の順に出す。行は出さない", () => {
     const ix = index("https://github.com/example/infra/pull/42 を見て", "pull_request を作って", "pull_request を作ってからマージ");
     const items = ix.list("pull", null);
-    expect(items.map((i) => `${i.kind}:${i.text}`)).toEqual([
-      "word:pull_request",
-      "phrase:pull_request を",
-      "url:https://github.com/example/infra/pull/42",
-    ]);
+    const shown = items.map((i) => `${i.kind}:${i.text}`);
+    expect(shown[0]).toBe("word:pull_request");
+    expect(shown[1]).toBe("phrase:pull_request を");
+    expect(shown.at(-1)).toBe("url:https://github.com/example/infra/pull/42");
+    expect(items.map((i) => i.kind)).toEqual([...items.map((i) => i.kind)].sort((a, b) => KIND_ORDER.indexOf(a) - KIND_ORDER.indexOf(b)));
   });
 
   it("種類を絞れる。同じ文字列は出てくる数を数える", () => {
@@ -152,16 +152,32 @@ describe("list", () => {
     ]);
   });
 
-  it("言い回し：2 つ以上の断片に出てくる文節の連なり", () => {
+  it("言い回し：文節の連なり。多くの断片に出てくるものを上に", () => {
     const ix = index("ログを確認して修正してください", "エラーを確認して修正してください。", "一度だけ確認して終わる");
     const items = ix.list("確認", "phrase").map((i) => [i.text, i.count]);
     expect(items.slice(0, 2)).toEqual([
       ["確認して", 3],
       ["確認して修正してください", 2],
     ]);
-    expect(items.map(([t]) => t)).not.toContain("確認して終わる");
+    // 1 つの断片にしか出てこないものも出す
+    expect(items).toContainEqual(["確認して終わる", 1]);
     const [it] = ix.list("修正", "phrase");
     expect(insertText(it)).toBe("修正してください");
+  });
+
+  it("打った語の末尾の文節で探し、長い検索語で一致したものを上にする", () => {
+    const ix = index("テストを実行してから結果を確認する", "ビルドを実行する");
+    const items = ix.list("今日はテストを実", "phrase");
+    // 「今日はテストを実」を含むものはないので「テストを実」「実」で探す
+    expect(items[0]).toMatchObject({ text: "テストを実行してから", query: "テストを実", match: 0 });
+    expect(items.map((i) => i.query)).toEqual([...items.map((i) => i.query)].sort((a, b) => b.length - a.length));
+    expect(items).toContainEqual(expect.objectContaining({ text: "ビルドを実行する", query: "実" }));
+    expect(insertText(items[0])).toBe("テストを実行してから");
+  });
+
+  it("打ったものと同じ候補は出さない", () => {
+    const ix = index("テストを実行して", "テストを書く");
+    expect(ix.list("テスト", "phrase").map((i) => i.text)).not.toContain("テスト");
   });
 
   it("検索語が空なら新しい順", () => {
@@ -191,5 +207,13 @@ describe("insertText と listQueryFrom", () => {
     expect(listQueryFrom("まず、確認")).toBe(3);
     expect(listQueryFrom("see github.com/ex")).toBe(4);
     expect(listQueryFrom("")).toBe(0);
+  });
+
+  it("検索語は末尾の 1 文節、2 文節…の連なりを長い順に", () => {
+    expect(listQueries("今日はテストを実")[0]).toBe("今日はテストを実");
+    expect(listQueries("今日はテストを実")).toContain("テストを実");
+    expect(listQueries("今日はテストを実").at(-1)).toBe("実");
+    expect(listQueries("src/lib/au")).toEqual(["src/lib/au"]);
+    expect(listQueries("")).toEqual([""]);
   });
 });
