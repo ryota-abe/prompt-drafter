@@ -555,25 +555,39 @@ await test("Ctrl+Space の一覧で部分一致の候補を選んで挿入する
   await page.keyboard.press("Enter");
   await page.waitForSelector(".hist-popup", { state: "hidden" });
   assert.equal(await text(page), "見て https://github.com/example/infra/pull/42");
-  // 行の候補は、一致したところから行末までを入れる。←→ で種類を絞り、Tab でも確定できる（予測の一覧と同じ）
+  // 「すべて」のあいだは種類のタブもキーの案内も出さない。マウスを載せると出す
   await page.keyboard.press("Enter");
-  await page.keyboard.type("提案して");
+  await page.keyboard.type("テストを提案してください");
+  await page.keyboard.press("Enter");
+  await page.keyboard.type("提案");
   await page.keyboard.press("Control+Space");
   await page.waitForSelector(".hist-popup .at-item");
-  for (let i = 0; i < 4; i++) await page.keyboard.press("ArrowRight");
-  assert.equal(await page.textContent(".hist-popup .at-tab.on"), "行");
-  // 確定すると入る文字列を出し、打った部分は薄くする
-  assert.equal(await page.textContent(".hist-popup .at-item.selected .at-label"), "提案してください。");
-  assert.equal(await page.textContent(".hist-popup .at-item.selected .pl-typed"), "提案して");
-  await page.keyboard.press("ArrowLeft");
+  assert.equal(await page.isVisible(".hist-popup .at-tabs"), false);
+  assert.equal(await page.isVisible(".hist-popup .at-foot"), false);
+  assert.equal(await page.locator(".hist-popup .at-section").count(), 0);
+  await page.hover(".hist-popup .at-item");
+  assert.equal(await page.isVisible(".hist-popup .at-tabs"), true);
+  assert.equal(await page.isVisible(".hist-popup .at-foot"), true);
+  assert.deepEqual(await page.$$eval(".hist-popup .at-tab", (els) => els.map((e) => e.textContent)), ["すべて", "単語", "言い回し", "URL"]);
+  await page.mouse.move(600, 20);
+  // ←→ で種類を絞ると、タブを出したままにする。Tab でも確定できる（予測の一覧と同じ）
+  await page.keyboard.press("ArrowRight");
+  await page.keyboard.press("ArrowRight");
   assert.equal(await page.textContent(".hist-popup .at-tab.on"), "言い回し");
+  assert.equal(await page.isVisible(".hist-popup .at-tabs"), true);
+  // 確定すると入る文字列を出し、打った部分は薄くする
+  assert.equal(await page.textContent(".hist-popup .at-item.selected .at-label"), "提案してください");
+  assert.equal(await page.textContent(".hist-popup .at-item.selected .pl-typed"), "提案");
+  await page.keyboard.press("ArrowLeft");
+  assert.equal(await page.textContent(".hist-popup .at-tab.on"), "単語");
   await page.keyboard.press("ArrowRight");
   await page.keyboard.press("Tab");
   await page.waitForSelector(".hist-popup", { state: "hidden" });
-  assert.ok((await text(page)).endsWith("\n提案してください。"), await text(page));
-  // Esc は一覧だけを閉じる（小窓は隠さない）
+  assert.ok((await text(page)).endsWith("\n提案してください"), await text(page));
+  // Esc は一覧だけを閉じる（小窓は隠さない）。予測の一覧が出ないよう空の行で開く
+  await page.keyboard.press("Enter");
   await page.keyboard.press("Control+j");
-  await page.waitForSelector(".hist-popup .at-tabs");
+  await page.waitForSelector(".hist-popup:not([hidden])");
   await page.keyboard.press("Escape");
   await page.waitForSelector(".hist-popup", { state: "hidden" });
   assert.equal(await hiddenCount(page), 0);
@@ -611,7 +625,7 @@ await test("表示設定でゴーストテキストを切れる", async (page) =
   await page.click("#display button[type=submit]");
   await page.waitForSelector("#display", { state: "hidden" });
   await page.click(".cm-content");
-  await page.keyboard.type("現状");
+  await page.keyboard.type("現状の Playw");
   assert.equal(await ghost(page), null);
   // 一覧は使える
   await page.keyboard.press("Control+Space");

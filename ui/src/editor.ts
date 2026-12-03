@@ -17,7 +17,7 @@ import {
 import { defaultKeymap, history, historyKeymap } from "@codemirror/commands";
 import type { Backend, Candidate, Kind } from "./api";
 import { KIND_NAMES, type RefToken, TOKEN_RE, decodeTokenText, renderLabels } from "./tokens";
-import { type Ghost, PREDICT_LIMIT, type SuggestIndex, type SuggestItem, type SuggestKind, insertText, isQueryChar, listQueryFrom, nextWordLength } from "./suggest";
+import { type Ghost, KIND_ORDER as HIST_KIND_ORDER, PREDICT_LIMIT, type SuggestIndex, type SuggestItem, type SuggestKind, insertText, isQueryChar, listQueryFrom, nextWordLength } from "./suggest";
 import { h, highlight, pinSvg, revealWithMargin, timeEl } from "./dom";
 import { type GraphRow, graphSvg, layoutGraph } from "./graph";
 
@@ -521,18 +521,13 @@ class PredictList {
   }
 }
 
-const HIST_TABS: [SuggestKind | null, string][] = [
-  [null, "すべて"],
-  ["url", "URL"],
-  ["word", "単語"],
-  ["phrase", "言い回し"],
-  ["line", "行"],
-];
-const HIST_SECTIONS: Record<SuggestKind, string> = { url: "URL", word: "単語・識別子", phrase: "言い回し", line: "行" };
+const KIND_LABELS: Record<SuggestKind, string> = { word: "単語", phrase: "言い回し", url: "URL" };
+const HIST_TABS: [SuggestKind | null, string][] = [[null, "すべて"], ...HIST_KIND_ORDER.map((k): [SuggestKind, string] => [k, KIND_LABELS[k]])];
 
 /**
  * Ctrl+Space で開く、過去の入力の一覧（部分一致）。
  * 見た目とキー操作は予測の候補の一覧にそろえる（Tab・Enter で確定、打った部分を薄く出す）。種類は ←→ で切り替える。
+ * 種類のタブは、種類で絞っているときと、マウスを載せたときだけ出す。
  */
 class HistoryPopup {
   active: { from: number; kind: SuggestKind | null } | null = null;
@@ -646,15 +641,8 @@ class HistoryPopup {
         h("button", { class: "at-tab" + (k === a.kind ? " on" : ""), type: "button", tabindex: "-1", onclick: () => this.setKind(k) }, label),
       ),
     );
-    const list = h("div", { class: "at-list" });
-    let section = "";
-    this.items.forEach((it, i) => {
-      if (HIST_SECTIONS[it.kind] !== section) {
-        section = HIST_SECTIONS[it.kind];
-        list.append(h("div", { class: "at-section" }, section));
-      }
-      list.append(this.renderItem(it, i));
-    });
+    const list = h("div", { class: "at-list" }, this.items.map((it, i) => this.renderItem(it, i)));
+    this.dom.classList.toggle("all-kinds", a.kind === null);
     if (!this.items.length) list.append(h("div", { class: "at-empty" }, "候補がありません"));
     this.dom.replaceChildren(tabs, list, suggestFoot("Enter 確定", ["←→ 種類", "Shift+Delete 除外"]));
     this.dom.hidden = false;
@@ -666,7 +654,7 @@ class HistoryPopup {
     const text = insertText(it);
     const at = it.match - (it.text.length - text.length);
     const label: (Node | string)[] = [];
-    const shown = it.kind === "line" ? renderLabels(text) : text;
+    const shown = renderLabels(text);
     if (shown !== text) {
       // 参照トークンを含む行はラベルに置き換えて出すので、位置がずれる強調はしない
       label.push(shown);
@@ -678,7 +666,7 @@ class HistoryPopup {
     }
     const children: (Node | string)[] = [];
     if (it.pinned) children.push(h("span", { class: "pin-icon", "aria-hidden": "true" }, pinSvg(12)));
-    children.push(h("span", { class: "at-label" + (it.kind === "line" ? "" : " mono") }, label));
+    children.push(h("span", { class: "at-label" + (it.kind === "phrase" ? "" : " mono") }, label));
     children.push(h("span", { class: "at-detail" }, it.count > 1 ? `${it.count} 回` : ""));
     return h(
       "div",

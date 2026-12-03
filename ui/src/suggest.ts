@@ -3,14 +3,14 @@
 // - 予測（Tab）：スマホの予測入力のように、文節を単位にした候補を複数出す。直前の文節（最大 3 つ）が同じところに
 //   続いていたものを上にする。ブランチ名・ファイル・識別子などは、文字列が違っても種類が同じなら前の語として一致させる。
 //   打ちかけの文節があればその続きを、文節の区切りの直後なら次の文節を出す。
-// - 一覧（Ctrl+Space）：今打っている語を含む URL・単語・言い回し・行を部分一致で出す。
+// - 一覧（Ctrl+Space）：今打っている語を含む単語・言い回し・URL を部分一致で出す。
 //
 // 英字の大文字・小文字は区別せずに探す（同じ大小で一致したものを上にする）。
 
 import { type AtomClass, PUNCT, URL_RE, endsWithSep, phrases, trimUrl, visibleLength } from "./phrase";
 import { TOKEN_RE } from "./tokens";
 
-export type SuggestKind = "url" | "word" | "phrase" | "line";
+export type SuggestKind = "word" | "phrase" | "url";
 
 export interface SourceMeta {
   /** 新しさ（ミリ秒） */
@@ -194,15 +194,13 @@ function itemsOf(src: Source): Map<string, SuggestKind> {
   const items = new Map<string, SuggestKind>();
   for (const line of src.lines) {
     const t = line.text;
-    const trimmed = t.trim();
-    if ([...trimmed].length >= 2) items.set(trimmed, "line");
     // 言い回し：日本語を含む 1〜3 文節の連なり
     line.ph ??= analyzeLine(t);
     const ph = line.ph;
     for (let i = 0; i < ph.length; i++) {
       for (let n = 1; n <= 3 && i + n <= ph.length; n++) {
         const s = t.slice(ph[i].start, ph[i + n - 1].to).trim().replace(/[、。，．,]+$/, "");
-        if (!/[^\x00-\x7f]/.test(s) || items.has(s) || s === trimmed || visibleLength(s) < 3) continue;
+        if (!/[^\x00-\x7f]/.test(s) || items.has(s) || visibleLength(s) < 3) continue;
         items.set(s, "phrase");
       }
     }
@@ -213,7 +211,8 @@ function itemsOf(src: Source): Map<string, SuggestKind> {
   return items;
 }
 
-const KIND_ORDER: SuggestKind[] = ["url", "word", "phrase", "line"];
+/** 一覧の並び（「すべて」で出す順） */
+export const KIND_ORDER: SuggestKind[] = ["word", "phrase", "url"];
 
 // ---- 予測 ------------------------------------------------------------------------
 
@@ -426,7 +425,7 @@ export class SuggestIndex {
   }
 
   /**
-   * 一覧。query を含む URL・単語・言い回し・行を出す（kind が null なら種類ごとに少しずつ）。
+   * 一覧。query を含む単語・言い回し・URL を出す（kind が null なら種類ごとに少しずつ、KIND_ORDER の順）。
    * query が空なら新しい順。言い回しは 2 つ以上の出所に出るものだけ。
    */
   list(query: string, kind: SuggestKind | null, extra?: string, limit = 30): SuggestItem[] {
@@ -464,7 +463,7 @@ export class SuggestIndex {
 
   private isExcludedItem(it: SuggestItem): boolean {
     if (this.excludes.has(it.text)) return true;
-    return (it.kind === "line" || it.kind === "phrase") && this.hasExcluded(it.text);
+    return it.kind === "phrase" && this.hasExcluded(it.text);
   }
 }
 
@@ -524,7 +523,7 @@ export function nextWordLength(word: string, rest: string): number {
 
 /** 一覧の候補を確定したときに、検索語と置き換える文字列 */
 export function insertText(it: SuggestItem): string {
-  if ((it.kind !== "line" && it.kind !== "phrase") || it.match <= 0) return it.text;
+  if (it.kind !== "phrase" || it.match <= 0) return it.text;
   // 参照トークンの途中からは入れない
   let from = it.match;
   for (const m of it.text.matchAll(new RegExp(TOKEN_RE.source, "g"))) {

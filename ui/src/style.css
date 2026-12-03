@@ -764,6 +764,21 @@ body.expanded #editor .cm-content {
 .pl-typed {
   color: var(--muted);
 }
+/* キーの案内と種類のタブで幅が変わらないよう、幅は候補だけで決める（収まらなければ折り返す） */
+.suggest-popup .at-foot,
+.suggest-popup .at-tabs {
+  width: 0;
+  min-width: 100%;
+  box-sizing: border-box;
+}
+/* キーの案内はマウスを載せたときだけ出す */
+.suggest-popup:not(:hover) .at-foot {
+  display: none;
+}
+/* 「すべて」のあいだは種類のタブを出さない（マウスを載せると出す） */
+.hist-popup.all-kinds:not(:hover) .at-tabs {
+  display: none;
+}
 /* ↑↓ で選ぶまでは、1 番目は Tab で確定する候補として薄く示す */
 .predict-list .at-item.selected:not(.armed) {
   background: transparent;
