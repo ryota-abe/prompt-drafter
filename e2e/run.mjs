@@ -514,13 +514,24 @@ await test("打ちかけの文節の続きは一覧に並べ、↑↓ で選ん�
   assert.ok((await text(page)).endsWith("\nfix/typo にマージして、\n" + second), await text(page));
 });
 
-await test("ゴーストテキストは行の途中や @ 補完の最中には出さない", async (page) => {
+await test("ゴーストテキストは行の途中や @ 補完の最中には出さない。カーソルを動かしただけでも出さない", async (page) => {
   await freshFragment(page);
   await page.keyboard.type("現状");
   assert.ok(await ghost(page));
   await page.keyboard.press("ArrowLeft");
   assert.equal(await ghost(page), null);
+  // 行末に戻しただけでは出さない。打てば出す
   await page.keyboard.press("End");
+  assert.equal(await ghost(page), null);
+  await page.keyboard.press("Enter");
+  await page.keyboard.press("ArrowUp");
+  await page.keyboard.press("End");
+  assert.equal(await ghost(page), null);
+  await page.keyboard.press("Backspace");
+  await page.keyboard.type("状");
+  assert.ok(await ghost(page));
+  await page.keyboard.press("ArrowDown");
+  await page.keyboard.press("Backspace");
   await page.keyboard.type(" @b ma");
   await page.waitForSelector(".at-item");
   assert.equal(await ghost(page), null);

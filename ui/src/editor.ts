@@ -753,6 +753,8 @@ export function createEditor(parent: HTMLElement, opts: EditorOptions): DraftEdi
       list: PredictList;
       /** Esc で閉じた行（その行の文字列が変わるまで出さない） */
       dismissed: { lineFrom: number; text: string } | null = null;
+      /** 直前の操作が文字の入力・削除か（カーソルを動かしただけでは予測を出さない） */
+      typing = false;
       constructor(readonly view: EditorView) {
         ghostRef = this;
         // IME で確定したときは文書が変わらないことがあるので、確定のあとに出し直す
@@ -766,6 +768,9 @@ export function createEditor(parent: HTMLElement, opts: EditorOptions): DraftEdi
       }
       update(u: ViewUpdate) {
         const sel = u.transactions.flatMap((tr) => tr.effects.filter((e) => e.is(selectPredict))).at(-1);
+        // 打った・消したときだけ予測を出す。カーソルの移動、元に戻す、断片の切り替えでは出さない
+        if (u.transactions.some((tr) => tr.isUserEvent("input") || tr.isUserEvent("delete"))) this.typing = true;
+        else if (u.docChanged || u.selectionSet) this.typing = false;
         if (u.docChanged || u.selectionSet || u.focusChanged || u.transactions.some((tr) => tr.effects.some((e) => e.is(refreshGhost))))
           this.compute();
         else if (sel && this.ghost) this.select(sel.value);
@@ -797,7 +802,7 @@ export function createEditor(parent: HTMLElement, opts: EditorOptions): DraftEdi
       }
       find(): ShownGhost | null {
         const view = this.view;
-        if (!hist || !hist.ghostEnabled() || !view.hasFocus || view.composing || histRef?.open) return null;
+        if (!hist || !hist.ghostEnabled() || !this.typing || !view.hasFocus || view.composing || histRef?.open) return null;
         const sel = view.state.selection.main;
         if (!sel.empty) return null;
         const line = view.state.doc.lineAt(sel.head);
