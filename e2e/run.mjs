@@ -626,6 +626,20 @@ await test("Ctrl+Space の一覧で部分一致の候補を選んで挿入する
   await page.waitForFunction(() => window.__mockHidden === 1);
 });
 
+await test("Ctrl+Space の一覧は、空白なしで打った日本語の末尾の文節で探し、その部分だけを置き換える", async (page) => {
+  await freshFragment(page);
+  await page.keyboard.type("テストを提案してください");
+  await page.keyboard.press("Enter");
+  await page.keyboard.type("今日はテストを提");
+  await page.keyboard.press("Control+Space");
+  await page.waitForSelector(".hist-popup .at-item");
+  assert.equal(await page.textContent(".hist-popup .at-item.selected .at-label"), "テストを提案してください");
+  assert.equal(await page.textContent(".hist-popup .at-item.selected .pl-typed"), "テストを提");
+  await page.keyboard.press("Enter");
+  await page.waitForSelector(".hist-popup", { state: "hidden" });
+  assert.ok((await text(page)).endsWith("\n今日はテストを提案してください"), await text(page));
+});
+
 await test("一覧で Shift+Delete を押した候補は、以後ゴーストテキストにも一覧にも出さない", async (page) => {
   await freshFragment(page);
   await page.keyboard.type("infra/pull");

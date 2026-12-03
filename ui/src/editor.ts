@@ -617,10 +617,12 @@ class HistoryPopup {
     if (!a || !it) return;
     const text = insertText(it);
     const head = this.view.state.selection.main.head;
+    // 一致した検索語（打った語の末尾の何文節か）だけを置き換える
+    const from = Math.max(a.from, head - it.query.length);
     this.close();
     this.view.dispatch({
-      changes: { from: a.from, to: head, insert: text },
-      selection: { anchor: a.from + text.length },
+      changes: { from, to: head, insert: text },
+      selection: { anchor: from + text.length },
       userEvent: "input.complete",
       scrollIntoView: true,
     });
@@ -660,8 +662,8 @@ class HistoryPopup {
     if (shown !== text) {
       // 参照トークンを含む行はラベルに置き換えて出すので、位置がずれる強調はしない
       label.push(shown);
-    } else if (this.query && it.match >= 0) {
-      const end = at + this.query.length;
+    } else if (it.query && it.match >= 0) {
+      const end = at + it.query.length;
       label.push(text.slice(0, at), h("span", { class: "pl-typed" }, text.slice(at, end)), text.slice(end));
     } else {
       label.push(text);
