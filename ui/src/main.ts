@@ -63,6 +63,7 @@ const dialogOpen = () => document.querySelector("dialog[open]") !== null;
 
 // 画面の設定のキー
 const GHOST_SETTING = "suggest_ghost";
+const WRAP_SETTING = "editor_wrap";
 const EXCLUDES_SETTING = "suggest_excludes";
 /** クリップボード履歴から読む件数（Windows の履歴の上限） */
 const CLIP_LIMIT = 25;
@@ -70,6 +71,8 @@ const CLIP_LIMIT = 25;
 const suggest = new SuggestIndex();
 let clips: string[] = [];
 let ghostOn = true;
+/** 長い行を折り返すか（ヘッダーのボタンと Alt+Z で切り替える） */
+let wrapOn = true;
 
 /** 補完の出所を今の断片とクリップボード履歴に合わせる（本文が変わったものだけ作り直す） */
 function syncSuggest() {
@@ -436,6 +439,7 @@ function renderHeader() {
   pin.title = f?.pinned ? "ピン留めを外す" : "ピン留め";
   const arch = $("#archive-button");
   arch.hidden = !f || f.status === "archived";
+  $("#wrap-button").setAttribute("aria-pressed", String(wrapOn));
   $("#expand-button").setAttribute("aria-label", ui.expanded ? "小さくする" : "広げる");
   $("#expand-button").title = ui.expanded ? "小さくする" : "広げる";
   renderWsMenu();
@@ -998,6 +1002,20 @@ async function importData() {
   if (sum.workspacesAdded) toast("リポジトリのパスがこの PC と違う場合は、ワークスペースを編集して直してください");
 }
 
+// ---- 折り返し ---------------------------------------------------------------
+
+async function loadWrap() {
+  wrapOn = (await backend.getUiSetting(WRAP_SETTING).catch(() => null)) !== "off";
+}
+
+/** その場で切り替えて覚えておく（表示設定のダイアログを開かずに済むように） */
+function toggleWrap() {
+  wrapOn = !wrapOn;
+  editor.setWrap(wrapOn);
+  renderHeader();
+  guard(backend.setUiSetting(WRAP_SETTING, wrapOn ? "on" : "off"));
+}
+
 // ---- キー操作 ---------------------------------------------------------------
 
 function onKey(e: KeyboardEvent) {
@@ -1026,6 +1044,10 @@ function onKey(e: KeyboardEvent) {
   } else if (ctrl && e.shiftKey && key === "s") {
     handled();
     selectionToFragment();
+  } else if (e.altKey && !ctrl && !e.shiftKey && e.code === "KeyZ") {
+    // VS Code と同じ Alt+Z。キー配列や IME に左右されないよう e.code で見る
+    handled();
+    toggleWrap();
   } else if (e.key === "Escape") {
     if (editor.popupOpen()) return;
     if (ui.wsMenuOpen || ui.sendMenuOpen) {
@@ -1053,6 +1075,9 @@ function shell() {
       <div class="drag-spacer" data-tauri-drag-region></div>
       <button id="pin-button" class="icon-button" type="button"></button>
       <button id="archive-button" class="icon-button" type="button" aria-label="アーカイブ" title="アーカイブ"></button>
+      <button id="wrap-button" class="icon-button" type="button" aria-label="折り返し（Alt+Z）" title="折り返し（Alt+Z）">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h18M3 12h15a3 3 0 0 1 0 6h-4M16 16l-2 2 2 2M3 18h7"></path></svg>
+      </button>
       <button id="expand-button" class="icon-button" type="button">
         <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7"></path></svg>
       </button>
@@ -1155,6 +1180,10 @@ function wire() {
   };
   $("#pin-button").onclick = () => togglePin();
   $("#archive-button").onclick = () => ui.currentId && archive(ui.currentId);
+  $("#wrap-button").onclick = () => {
+    toggleWrap();
+    editor.focus();
+  };
   $("#expand-button").onclick = async () => {
     ui.expanded = !ui.expanded;
     document.body.classList.toggle("expanded", ui.expanded);
@@ -1231,7 +1260,7 @@ async function main() {
   shell();
   backend = await createBackend();
   display = await loadDisplay();
-  await loadSuggestSettings();
+  await Promise.all([loadSuggestSettings(), loadWrap()]);
   applyDisplay(display);
   document.body.classList.toggle("in-browser", !inTauri);
   editor = createEditor($("#editor"), {
@@ -1245,6 +1274,7 @@ async function main() {
       ghostEnabled: () => ghostOn,
       onExclude: excludeSuggestion,
     },
+    wrap: wrapOn,
   });
   wire();
   backend.onSummoned(onSummoned);

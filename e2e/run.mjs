@@ -307,6 +307,36 @@ await test("Ctrl+B で一覧を隠す", async (page) => {
   assert.equal(await page.isVisible("#nav"), true);
 });
 
+const lineCount = (page) => page.locator(".cm-content .cm-line").count();
+const wrapped = (page) =>
+  page.evaluate(() => {
+    const line = document.querySelector(".cm-content .cm-line:last-child");
+    return line.getClientRects().length > 1 || line.getBoundingClientRect().height > parseFloat(getComputedStyle(line).lineHeight) * 1.5;
+  });
+
+await test("Alt+Z とヘッダーのボタンで折り返しをその場で切り替え、次に開いたときも覚えている", async (page) => {
+  await page.click(".cm-content");
+  await page.keyboard.press("Control+End");
+  await page.keyboard.press("Enter");
+  await page.keyboard.type("長い行".repeat(60));
+  const lines = await lineCount(page);
+  assert.equal(await page.getAttribute("#wrap-button", "aria-pressed"), "true");
+  assert.equal(await wrapped(page), true, "既定は折り返す");
+  await page.keyboard.press("Alt+z");
+  assert.equal(await page.getAttribute("#wrap-button", "aria-pressed"), "false");
+  assert.equal(await wrapped(page), false);
+  assert.equal(await lineCount(page), lines, "本文は変えない");
+  const sc = await page.evaluate(() => { const s = document.querySelector("#editor .cm-scroller"); return s.scrollWidth > s.clientWidth; });
+  assert.equal(sc, true, "横にスクロールできる");
+  await page.reload();
+  await page.waitForSelector(".cm-content");
+  assert.equal(await page.getAttribute("#wrap-button", "aria-pressed"), "false", "設定を覚えている");
+  await page.click("#wrap-button");
+  assert.equal(await page.getAttribute("#wrap-button", "aria-pressed"), "true");
+  assert.equal(await page.evaluate(() => document.activeElement?.classList.contains("cm-content")), true, "エディタにフォーカスを戻す");
+  await page.evaluate(() => localStorage.clear());
+});
+
 const editorFont = (page) => page.evaluate(() => getComputedStyle(document.querySelector("#editor .cm-scroller")).fontFamily);
 
 async function openDisplay(page) {

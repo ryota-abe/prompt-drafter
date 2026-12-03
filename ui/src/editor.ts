@@ -2,7 +2,7 @@
 // 過去の入力（断片、クリップボード履歴）からは、文節単位の予測（ゴーストテキストと候補の一覧、↑↓・Enter・Tab）と
 // 一覧（Ctrl+Space）で補完する。
 
-import { EditorSelection, EditorState, Prec, StateEffect, StateField, type Text, type Transaction } from "@codemirror/state";
+import { Compartment, EditorSelection, EditorState, Prec, StateEffect, StateField, type Text, type Transaction } from "@codemirror/state";
 import {
   Decoration,
   type DecorationSet,
@@ -152,6 +152,8 @@ export interface EditorOptions {
   syncing: () => boolean;
   /** 過去の入力からの補完 */
   history?: HistoryOptions;
+  /** 長い行を折り返すか（既定は折り返す） */
+  wrap?: boolean;
 }
 
 export interface HistoryOptions {
@@ -726,6 +728,8 @@ export interface DraftEditor {
   closePopup(): void;
   /** ゴーストテキストを出し直す（候補や設定が変わったとき） */
   refreshGhost(): void;
+  /** 長い行を折り返すかを切り替える */
+  setWrap(on: boolean): void;
 }
 
 export function createEditor(parent: HTMLElement, opts: EditorOptions): DraftEditor {
@@ -880,12 +884,16 @@ export function createEditor(parent: HTMLElement, opts: EditorOptions): DraftEdi
       { key: "Escape", run: () => (popupRef?.open ? (popupRef.dismiss(), true) : false) },
     ]),
   );
+  // 折り返しは断片を切り替えても（setDoc で状態を作り直しても）引き継ぐ
+  const wrapping = new Compartment();
+  let wrap = opts.wrap ?? true;
+  const wrapExt = () => (wrap ? EditorView.lineWrapping : []);
   const extensions = () => [
     history(),
     historyKeys,
     popupKeys,
     keymap.of([...defaultKeymap.filter((b) => b.key !== "Mod-Enter"), ...historyKeymap]),
-    EditorView.lineWrapping,
+    wrapping.of(wrapExt()),
     placeholder("1行目がタイトルになります。@ で参照・断片、/ でスキルを挿入"),
     titleLine,
     chips,
@@ -926,5 +934,11 @@ export function createEditor(parent: HTMLElement, opts: EditorOptions): DraftEdi
       if (predictOpen()) ghostRef!.dismiss();
     },
     refreshGhost: () => view.dispatch({ effects: refreshGhost.of(null) }),
+    setWrap(on) {
+      if (on === wrap) return;
+      wrap = on;
+      // カーソルの位置が見えたままになるようにする
+      view.dispatch({ effects: [wrapping.reconfigure(wrapExt()), EditorView.scrollIntoView(view.state.selection.main.head)] });
+    },
   };
 }
