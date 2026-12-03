@@ -740,22 +740,27 @@ body.expanded #editor .cm-content {
   opacity: 0.75;
   pointer-events: none;
 }
-/* 予測の候補の一覧 */
-.predict-list {
+/* 予測の候補の一覧と Ctrl+Space の一覧（見た目をそろえる） */
+.suggest-popup {
   width: auto;
-  min-width: 200px;
+  min-width: 240px;
   max-width: min(480px, calc(100vw - 16px));
   max-height: 240px;
 }
-.predict-list .at-item {
+.suggest-popup .at-item {
   padding: 4px 10px;
 }
-.predict-list .at-label {
+.suggest-popup .at-label {
   flex: 1;
   min-width: 0;
   max-width: none;
   color: var(--text);
 }
+.suggest-popup .at-item.selected .at-label.mono {
+  color: var(--text);
+  font-weight: normal;
+}
+/* 打った部分は薄く、確定すると入る続きを濃く出す */
 .pl-typed {
   color: var(--muted);
 }
@@ -763,14 +768,6 @@ body.expanded #editor .cm-content {
 .predict-list .at-item.selected:not(.armed) {
   background: transparent;
   box-shadow: inset 2px 0 0 var(--chip-fg);
-}
-.hist-popup .at-label {
-  flex: 1;
-  min-width: 0;
-  max-width: none;
-}
-.hist-popup .k-hist-line .at-label {
-  color: var(--text);
 }
 .hist-popup .at-detail {
   flex: none;

@@ -555,14 +555,21 @@ await test("Ctrl+Space の一覧で部分一致の候補を選んで挿入する
   await page.keyboard.press("Enter");
   await page.waitForSelector(".hist-popup", { state: "hidden" });
   assert.equal(await text(page), "見て https://github.com/example/infra/pull/42");
-  // 行の候補は、一致したところから行末までを入れる。Tab で種類を絞れる
+  // 行の候補は、一致したところから行末までを入れる。←→ で種類を絞り、Tab でも確定できる（予測の一覧と同じ）
   await page.keyboard.press("Enter");
   await page.keyboard.type("提案して");
   await page.keyboard.press("Control+Space");
   await page.waitForSelector(".hist-popup .at-item");
-  for (let i = 0; i < 4; i++) await page.keyboard.press("Tab");
+  for (let i = 0; i < 4; i++) await page.keyboard.press("ArrowRight");
   assert.equal(await page.textContent(".hist-popup .at-tab.on"), "行");
-  await page.keyboard.press("Enter");
+  // 確定すると入る文字列を出し、打った部分は薄くする
+  assert.equal(await page.textContent(".hist-popup .at-item.selected .at-label"), "提案してください。");
+  assert.equal(await page.textContent(".hist-popup .at-item.selected .pl-typed"), "提案して");
+  await page.keyboard.press("ArrowLeft");
+  assert.equal(await page.textContent(".hist-popup .at-tab.on"), "言い回し");
+  await page.keyboard.press("ArrowRight");
+  await page.keyboard.press("Tab");
+  await page.waitForSelector(".hist-popup", { state: "hidden" });
   assert.ok((await text(page)).endsWith("\n提案してください。"), await text(page));
   // Esc は一覧だけを閉じる（小窓は隠さない）
   await page.keyboard.press("Control+j");

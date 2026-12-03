@@ -406,6 +406,33 @@ function placePopup(view: EditorView, dom: HTMLElement, pos: number) {
 
 // ---- 過去の入力からの補完 -------------------------------------------------------
 
+/**
+ * 予測の候補の一覧と Ctrl+Space の一覧を同じ位置に出す。
+ * 左端は打ちかけの語の先頭（anchor）にそろえ、カーソルの行の下（入らなければ上）に置く。
+ */
+function placeSuggest(view: EditorView, dom: HTMLElement, anchor: number, cursor: number) {
+  view.requestMeasure({
+    read: (v) => ({ at: v.coordsAtPos(anchor), cur: v.coordsAtPos(cursor) }),
+    write: ({ at, cur }) => {
+      if (!at || !cur) return;
+      const r = dom.getBoundingClientRect();
+      dom.style.left = `${Math.max(8, Math.min(at.left - 10, window.innerWidth - r.width - 8))}px`;
+      if (window.innerHeight - cur.bottom - 8 >= r.height + 4 || cur.top < r.height + 12) {
+        dom.style.top = `${cur.bottom + 4}px`;
+        dom.style.bottom = "";
+      } else {
+        dom.style.top = "";
+        dom.style.bottom = `${window.innerHeight - cur.top + 4}px`;
+      }
+    },
+  });
+}
+
+/** 一覧の下に出すキーの案内。予測の一覧と Ctrl+Space の一覧で並びをそろえる */
+function suggestFoot(enter: string, extra: string[] = []) {
+  return h("div", { class: "at-foot" }, ["Tab 確定", enter, ...extra, "Esc 閉じる"].map((t) => h("span", {}, t)));
+}
+
 /** ゴーストテキストを出し直す（IME の確定後、設定の変更など） */
 const refreshGhost = StateEffect.define<null>();
 /** 予測の一覧で選ぶ候補を変える */
@@ -452,7 +479,7 @@ class PredictList {
   dom: HTMLElement;
   open = false;
   constructor(onPick: (i: number) => void, onHover: (i: number) => void) {
-    this.dom = h("div", { class: "at-popup predict-list", role: "listbox", "aria-label": "入力の候補", hidden: true });
+    this.dom = h("div", { class: "at-popup suggest-popup predict-list", role: "listbox", "aria-label": "入力の候補", hidden: true });
     this.dom.addEventListener("mousedown", (e) => e.preventDefault());
     this.dom.addEventListener("click", (e) => {
       const el = (e.target as HTMLElement).closest<HTMLElement>("[data-i]");
@@ -485,29 +512,9 @@ class PredictList {
         [h("span", { class: "at-label" }, [h("span", { class: "pl-typed" }, renderLabels(c.prefix + shownTyped)), renderLabels(c.text.trimEnd())])],
       ),
     );
-    const foot = h("div", { class: "at-foot" }, [
-      h("span", {}, "Tab 確定"),
-      h("span", {}, g.armed ? "Enter 確定" : "↑↓ で選んで Enter"),
-      h("span", {}, "Esc 閉じる"),
-    ]);
-    this.dom.replaceChildren(h("div", { class: "at-list" }, items), foot);
+    this.dom.replaceChildren(h("div", { class: "at-list" }, items), suggestFoot(g.armed ? "Enter 確定" : "↑↓ で選んで Enter"));
     this.dom.hidden = false;
-    const pos = g.lineFrom + g.wordFrom;
-    view.requestMeasure({
-      read: (v) => ({ at: v.coordsAtPos(pos), cur: v.coordsAtPos(g.at) }),
-      write: ({ at, cur }) => {
-        if (!at || !cur) return;
-        const r = this.dom.getBoundingClientRect();
-        this.dom.style.left = `${Math.max(8, Math.min(at.left - 10, window.innerWidth - r.width - 8))}px`;
-        if (window.innerHeight - cur.bottom - 8 >= r.height + 4 || cur.top < r.height + 12) {
-          this.dom.style.top = `${cur.bottom + 4}px`;
-          this.dom.style.bottom = "";
-        } else {
-          this.dom.style.top = "";
-          this.dom.style.bottom = `${window.innerHeight - cur.top + 4}px`;
-        }
-      },
-    });
+    placeSuggest(view, this.dom, g.lineFrom + g.wordFrom, g.at);
   }
   destroy() {
     this.dom.remove();
@@ -523,7 +530,10 @@ const HIST_TABS: [SuggestKind | null, string][] = [
 ];
 const HIST_SECTIONS: Record<SuggestKind, string> = { url: "URL", word: "単語・識別子", phrase: "言い回し", line: "行" };
 
-/** Ctrl+Space で開く、過去の入力の一覧（部分一致） */
+/**
+ * Ctrl+Space で開く、過去の入力の一覧（部分一致）。
+ * 見た目とキー操作は予測の候補の一覧にそろえる（Tab・Enter で確定、打った部分を薄く出す）。種類は ←→ で切り替える。
+ */
 class HistoryPopup {
   active: { from: number; kind: SuggestKind | null } | null = null;
   items: SuggestItem[] = [];
@@ -535,7 +545,7 @@ class HistoryPopup {
     readonly view: EditorView,
     readonly history: HistoryOptions,
   ) {
-    this.dom = h("div", { class: "at-popup hist-popup", role: "listbox", hidden: true });
+    this.dom = h("div", { class: "at-popup suggest-popup hist-popup", role: "listbox", "aria-label": "過去の入力", hidden: true });
     this.dom.addEventListener("mousedown", (e) => e.preventDefault());
     document.body.appendChild(this.dom);
   }
@@ -646,26 +656,29 @@ class HistoryPopup {
       list.append(this.renderItem(it, i));
     });
     if (!this.items.length) list.append(h("div", { class: "at-empty" }, "候補がありません"));
-    const foot = h("div", { class: "at-foot" }, [
-      h("span", {}, "Enter 挿入"),
-      h("span", {}, "Tab 種類を切替"),
-      h("span", {}, "Shift+Delete 候補から除外"),
-    ]);
-    this.dom.replaceChildren(tabs, list, foot);
+    this.dom.replaceChildren(tabs, list, suggestFoot("Enter 確定", ["←→ 種類", "Shift+Delete 除外"]));
     this.dom.hidden = false;
-    placePopup(this.view, this.dom, a.from);
+    placeSuggest(this.view, this.dom, a.from, this.view.state.selection.main.head);
   }
 
   renderItem(it: SuggestItem, i: number) {
-    const shown = it.kind === "line" ? renderLabels(it.text) : it.text;
-    // 参照トークンを含む行はラベルに置き換えて出すので、位置がずれる強調はしない
-    const hl: [number, number][] =
-      this.query && it.match >= 0 && shown === it.text
-        ? [[[...it.text.slice(0, it.match)].length, [...it.text.slice(0, it.match + this.query.length)].length]]
-        : [];
+    // 予測の一覧と同じく、確定すると入る文字列を出し、打った部分（検索語と一致したところ）を薄くする
+    const text = insertText(it);
+    const at = it.match - (it.text.length - text.length);
+    const label: (Node | string)[] = [];
+    const shown = it.kind === "line" ? renderLabels(text) : text;
+    if (shown !== text) {
+      // 参照トークンを含む行はラベルに置き換えて出すので、位置がずれる強調はしない
+      label.push(shown);
+    } else if (this.query && it.match >= 0) {
+      const end = at + this.query.length;
+      label.push(text.slice(0, at), h("span", { class: "pl-typed" }, text.slice(at, end)), text.slice(end));
+    } else {
+      label.push(text);
+    }
     const children: (Node | string)[] = [];
     if (it.pinned) children.push(h("span", { class: "pin-icon", "aria-hidden": "true" }, pinSvg(12)));
-    children.push(h("span", { class: "at-label" + (it.kind === "line" ? "" : " mono") }, highlight(shown, hl)));
+    children.push(h("span", { class: "at-label" + (it.kind === "line" ? "" : " mono") }, label));
     children.push(h("span", { class: "at-detail" }, it.count > 1 ? `${it.count} 回` : ""));
     return h(
       "div",
@@ -864,8 +877,10 @@ export function createEditor(parent: HTMLElement, opts: EditorOptions): DraftEdi
       { key: "ArrowUp", run: (v) => (histOpen() ? (histRef!.move(-1), true) : movePredict(v, -1)) },
       { key: "Enter", run: (v) => (histOpen() && histRef!.items.length ? (histRef!.accept(), true) : predictOpen() && !!ghostRef!.ghost?.armed && acceptGhost(v, true)) },
       { key: "Shift-Delete", run: () => (histOpen() ? (histRef!.exclude(), true) : false) },
-      { key: "Tab", run: (v) => (histOpen() ? (histRef!.cycleKind(1), true) : acceptGhost(v, true)) },
-      { key: "Shift-Tab", run: () => (histOpen() ? (histRef!.cycleKind(-1), true) : false) },
+      // Tab はどちらの一覧でも選んでいる候補を確定する。Ctrl+Space の一覧の種類は ←→ で切り替える
+      { key: "Tab", run: (v) => (histOpen() ? (histRef!.items.length && histRef!.accept(), true) : acceptGhost(v, true)) },
+      { key: "ArrowRight", run: () => (histOpen() ? (histRef!.cycleKind(1), true) : false) },
+      { key: "ArrowLeft", run: () => (histOpen() ? (histRef!.cycleKind(-1), true) : false) },
       { key: "Ctrl-ArrowRight", mac: "Alt-ArrowRight", run: (v) => acceptGhost(v, false) },
       // Ctrl+Space は IME の切り替えに使っている環境があるので Ctrl+J でも開く
       { key: "Ctrl-Space", run: openHistory },
