@@ -36,6 +36,9 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          # バージョンのパッチ番号にコミット数を使うので、履歴をすべて取る
+          fetch-depth: 0
       - uses: actions/setup-node@v4
         with:
           node-version: 22
@@ -43,6 +46,9 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - run: npm ci
+      - name: バージョンを決める（メジャー.マイナー.コミット数）
+        id: version
+        run: node scripts/set-version.mjs
       - run: cargo test --workspace
       - name: インストーラーを作る
         run: npx tauri build
@@ -53,14 +59,14 @@ jobs:
           New-Item -ItemType Directory -Force -Path $dir | Out-Null
           Copy-Item target/release/prompt-drafter.exe $dir/
           Copy-Item src-tauri/portable.txt $dir/
-          Compress-Archive -Path $dir -DestinationPath portable/prompt-drafter-portable.zip
+          Compress-Archive -Path $dir -DestinationPath portable/prompt-drafter-portable-${{ steps.version.outputs.version }}.zip
       - uses: actions/upload-artifact@v4
         with:
-          name: prompt-drafter-portable
-          path: portable/prompt-drafter-portable.zip
+          name: prompt-drafter-portable-${{ steps.version.outputs.version }}
+          path: portable/prompt-drafter-portable-${{ steps.version.outputs.version }}.zip
       - uses: actions/upload-artifact@v4
         with:
-          name: prompt-drafter-windows
+          name: prompt-drafter-windows-${{ steps.version.outputs.version }}
           path: |
             target/release/bundle/nsis/*.exe
             target/release/bundle/msi/*.msi
