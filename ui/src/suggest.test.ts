@@ -133,22 +133,22 @@ describe("extract", () => {
 });
 
 describe("list", () => {
-  it("部分一致で URL・単語・行を出し、先頭で一致したものを上にする", () => {
-    const ix = index("https://github.com/example/infra/pull/42 を見て", "pull request を作る");
+  it("部分一致で単語・言い回し・URL の順に出す。行は出さない", () => {
+    const ix = index("https://github.com/example/infra/pull/42 を見て", "pull_request を作って", "pull_request を作ってからマージ");
     const items = ix.list("pull", null);
     expect(items.map((i) => `${i.kind}:${i.text}`)).toEqual([
+      "word:pull_request",
+      "phrase:pull_request を",
       "url:https://github.com/example/infra/pull/42",
-      "line:pull request を作る",
-      "line:https://github.com/example/infra/pull/42 を見て",
     ]);
   });
 
   it("種類を絞れる。同じ文字列は出てくる数を数える", () => {
     const ix = index("npm run build", "npm run test", "npm run build");
-    const items = ix.list("npm", "line");
+    const items = ix.list("u", "word");
     expect(items.map((i) => [i.text, i.count])).toEqual([
-      ["npm run build", 2],
-      ["npm run test", 1],
+      ["run", 3],
+      ["build", 2],
     ]);
   });
 
@@ -166,9 +166,9 @@ describe("list", () => {
 
   it("検索語が空なら新しい順", () => {
     const ix = new SuggestIndex();
-    ix.setSource("a", "old line", meta(1));
-    ix.setSource("b", "new line", meta(2));
-    expect(ix.list("", "line").map((i) => i.text)).toEqual(["new line", "old line"]);
+    ix.setSource("a", "old_word", meta(1));
+    ix.setSource("b", "new_word", meta(2));
+    expect(ix.list("", "word").map((i) => i.text)).toEqual(["new_word", "old_word"]);
   });
 
   it("除外したものは出さない", () => {
@@ -178,21 +178,15 @@ describe("list", () => {
   });
 
   it("出所を差し替え・削除できる", () => {
-    const ix = index("alpha line");
-    ix.setSource("f0", "beta line", meta());
-    expect(ix.list("line", "line").map((i) => i.text)).toEqual(["beta line"]);
+    const ix = index("alpha_word");
+    ix.setSource("f0", "beta_word", meta());
+    expect(ix.list("word", "word").map((i) => i.text)).toEqual(["beta_word"]);
     ix.retain(new Set());
-    expect(ix.list("line", "line")).toEqual([]);
+    expect(ix.list("word", "word")).toEqual([]);
   });
 });
 
 describe("insertText と listQueryFrom", () => {
-  it("行の候補は一致したところから行末まで", () => {
-    const ix = index("内容を確認して修正してください");
-    const [it] = ix.list("確認", "line");
-    expect(insertText(it)).toBe("確認して修正してください");
-  });
-
   it("検索語は直前の空白・句読点の後ろから", () => {
     expect(listQueryFrom("まず、確認")).toBe(3);
     expect(listQueryFrom("see github.com/ex")).toBe(4);
