@@ -762,6 +762,22 @@ await test("上下キーで端に着く前にスクロールし、カーソル�
   assert.ok((await gap()).above >= line * 1.5, `上に ${line * 2}px ほど残す: ${JSON.stringify(await gap())}`);
 });
 
+await test("長い文章を打ち進めても、打っている行が送信ボタンに隠れない", async (page) => {
+  await page.click(".cm-content");
+  await page.keyboard.press("Control+a");
+  await page.keyboard.press("Delete");
+  const long = "これは長い文章です。右下の送信ボタンの下まで届くように長くしておきます。";
+  for (let i = 0; i < 30; i++) await page.keyboard.insertText(`${i + 1}行目：${long}\n`);
+  await page.keyboard.type(`最後の行：${long}`);
+  await page.waitForTimeout(50);
+  const s = await page.evaluate(() => {
+    const btn = document.querySelector(".pane-float").getBoundingClientRect();
+    const cursor = getSelection().getRangeAt(0).getClientRects()[0] ?? getSelection().focusNode.parentElement.getBoundingClientRect();
+    return { buttonTop: btn.top, cursorBottom: cursor.bottom };
+  });
+  assert.ok(s.cursorBottom <= s.buttonTop, `カーソルの行が送信ボタンより上にある: ${JSON.stringify(s)}`);
+});
+
 await test("一覧の上下キーでも端に着く前にスクロールする", async (page) => {
   await page.click(".cm-content");
   await page.keyboard.press("Control+End");

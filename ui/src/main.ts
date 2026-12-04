@@ -1275,6 +1275,7 @@ async function main() {
       onExclude: excludeSuggestion,
     },
     wrap: wrapOn,
+    overlay: () => document.querySelector(".pane-float"),
   });
   wire();
   backend.onSummoned(onSummoned);
