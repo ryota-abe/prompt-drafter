@@ -51,12 +51,37 @@ const CURSOR_MARGIN_LINES = 2;
 function withCursorMargin(trs: readonly Transaction[], view: EditorView): readonly Transaction[] {
   if (!trs.some((tr) => tr.scrollIntoView)) return trs;
   const last = trs[trs.length - 1].state;
-  const lineHeight = view.defaultLineHeight;
-  // エディタが低くて余白が取れないときは、カーソルの行が真ん中に来る程度にとどめる
-  const margin = Math.max(5, Math.min(lineHeight * CURSOR_MARGIN_LINES, (view.scrollDOM.clientHeight - lineHeight) / 2));
   const main = last.selection.main;
   const range = main.empty ? main : EditorSelection.cursor(main.head, main.head > main.anchor ? -1 : 1);
-  return [...trs, last.update({ effects: EditorView.scrollIntoView(range, { yMargin: margin }) })];
+  return [...trs, last.update({ effects: EditorView.scrollIntoView(range, { yMargin: cursorMargin(view) }) })];
+}
+
+function cursorMargin(view: EditorView): number {
+  const lineHeight = view.defaultLineHeight;
+  // エディタが低くて余白が取れないときは、カーソルの行が真ん中に来る程度にとどめる
+  return Math.max(5, Math.min(lineHeight * CURSOR_MARGIN_LINES, (view.scrollDOM.clientHeight - lineHeight) / 2));
+}
+
+/** エディタの下端に浮いている要素とカーソルの行の間に空ける px */
+const OVERLAY_GAP = 6;
+
+/**
+ * エディタの下端に浮いている要素（送信ボタン）にカーソルの行が隠れないよう、下側の余白を広げる。
+ * 上下の余白（cursorMargin）で足りないぶんだけを足すので、ボタンが低ければ何もしない。
+ */
+function overlayMargin(overlay: () => Element | null) {
+  return EditorView.scrollMargins.of((view) => {
+    const el = overlay();
+    if (!el) return null;
+    const r = el.getBoundingClientRect();
+    if (!r.height) return null;
+    const covered = view.scrollDOM.getBoundingClientRect().bottom - r.top + OVERLAY_GAP;
+    const m = cursorMargin(view);
+    // エディタが低いときは、上の余白とカーソルの行が収まる範囲にとどめる
+    const room = view.scrollDOM.clientHeight - view.defaultLineHeight - 2 * m;
+    const bottom = Math.min(covered - m, room);
+    return bottom > 0 ? { bottom } : null;
+  });
 }
 
 // ---- チップ -----------------------------------------------------------------
@@ -155,6 +180,8 @@ export interface EditorOptions {
   history?: HistoryOptions;
   /** 長い行を折り返すか（既定は折り返す） */
   wrap?: boolean;
+  /** エディタの下端に重ねて浮かせている要素（送信ボタン）。カーソルの行がその下に隠れないようにスクロールする */
+  overlay?: () => Element | null;
 }
 
 export interface HistoryOptions {
@@ -924,6 +951,7 @@ export function createEditor(parent: HTMLElement, opts: EditorOptions): DraftEdi
     wrapping.of(wrapExt()),
     placeholder("1行目がタイトルになります。@ で参照・断片、/ でスキルを挿入"),
     titleLine,
+    ...(opts.overlay ? [overlayMargin(opts.overlay)] : []),
     chips,
     at,
     histPopup,
