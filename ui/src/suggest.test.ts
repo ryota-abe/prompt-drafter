@@ -101,6 +101,45 @@ describe("predict", () => {
     expect(ix.ghost("")).toBeNull();
     expect(ix.ghost("の、")).toBeNull();
   });
+
+  it("行頭では、前の行の最後の文節の後ろで改行していたところの、次の行の最初の文節を出す", () => {
+    const ix = index("PRを確認してください。\n- 差分を見て\n- テストを流して", "ログを確認してください。\n  エラーを探して");
+    const at = (prev: string, line = "") => ix.predict(line, undefined, 5, prev).map((g) => g.text);
+    expect(at("このPRを確認してください。")).toEqual(["- 差分を", "エラーを"]);
+    // 前の行の 2 文節目まで一致したものを上にする
+    expect(at("ログを確認してください。")).toEqual(["エラーを", "- 差分を"]);
+    expect(at("- 差分を見て")).toEqual(["- テストを"]);
+    // 行頭の空白（自動で付いた字下げ）はそのまま
+    expect(ix.predict("  ", undefined, 5, "ログを確認してください。")[0]).toMatchObject({ text: "エラーを", wordFrom: 2, afterBreak: true });
+    // 行の途中で終わる文節や、行の最後の文節でも次の行がないものは出さない
+    expect(at("PRを確認して")).toEqual([]);
+    expect(at("テストを流して")).toEqual([]);
+    // 前の行が空、または短すぎるときは出さない
+    expect(at("")).toEqual([]);
+    expect(at("の、")).toEqual([]);
+  });
+
+  it("空行をはさんだ行は、前の行の続きとしない", () => {
+    const ix = index("ログを確認してください。\n\nエラーを探して");
+    expect(ix.predict("", undefined, 5, "ログを確認してください。")).toEqual([]);
+  });
+
+  it("打ちかけの行でも、前の行の終わりを前の文節として見る", () => {
+    const ix = index("ログを確認してください。\nエラーを探して", "レポートを書いて");
+    expect(ix.predict("エ", undefined, 5, "ログを確認してください。")[0]?.text).toBe("ラーを");
+    // 前の行が違えば、短い打ちかけの語では出さない
+    expect(ix.predict("エ", undefined, 5, "差分を見てください。")).toEqual([]);
+    // 改行の位置が違うものは一致としない
+    expect(index("ログを確認してください。エラーを探して").predict("エ", undefined, 5, "ログを確認してください。")).toEqual([]);
+  });
+
+  it("今編集している本文の、カーソルのある行（空にしたもの）の後ろの行を続きとしない", () => {
+    const ix = index();
+    expect(ix.predict("", "ログを確認してください。\n\nエラーを探して", 5, "ログを確認してください。")).toEqual([]);
+    expect(ix.predict("", "ログを確認してください。\nエラーを探して\nログを確認してください。\n", 5, "ログを確認してください。")[0]?.text).toBe(
+      "エラーを",
+    );
+  });
 });
 
 describe("nextWordLength", () => {
