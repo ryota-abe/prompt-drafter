@@ -464,10 +464,13 @@ const refreshGhost = StateEffect.define<null>();
 /** 予測の一覧で選ぶ候補を変える */
 const selectPredict = StateEffect.define<number>();
 
-/** 今編集している本文のうち、行 n を除いたもの（打ちかけの行が自分自身に一致しないように） */
+/**
+ * 今編集している本文のうち、行 n を空にしたもの（打ちかけの行が自分自身に一致しないように）。
+ * 行を詰めずに空行を残すので、前後の行がつながって見えることもない（行頭の予測で前の行の続きを探すため）。
+ */
 function docWithoutLine(doc: Text, n: number): string {
   const l = doc.line(n);
-  return doc.sliceString(0, l.from) + doc.sliceString(Math.min(l.to + 1, doc.length));
+  return doc.sliceString(0, l.from) + doc.sliceString(l.to);
 }
 
 class GhostWidget extends WidgetType {
@@ -487,6 +490,8 @@ interface ShownGhost extends Ghost {
   at: number;
   lineFrom: number;
   lineBefore: string;
+  /** すぐ前の行 */
+  prevLine: string;
   /** 予測の候補 */
   cands: Ghost[];
   /** 選んでいる候補（ゴーストテキストに出しているもの） */
@@ -786,8 +791,8 @@ export function createEditor(parent: HTMLElement, opts: EditorOptions): DraftEdi
       decorations: DecorationSet = Decoration.none;
       onComposed: () => void;
       list: PredictList;
-      /** Esc で閉じた行（その行の文字列が変わるまで出さない） */
-      dismissed: { lineFrom: number; text: string } | null = null;
+      /** Esc で閉じた行（その行と前の行の文字列が変わるまで出さない。行頭の予測は前の行で決まるため） */
+      dismissed: { lineFrom: number; text: string; prev: string } | null = null;
       /** 直前の操作が文字の入力・削除か（カーソルを動かしただけでは予測を出さない） */
       typing = false;
       constructor(readonly view: EditorView) {
@@ -832,7 +837,7 @@ export function createEditor(parent: HTMLElement, opts: EditorOptions): DraftEdi
       }
       dismiss() {
         const g = this.ghost;
-        if (g) this.dismissed = { lineFrom: g.lineFrom, text: g.lineBefore };
+        if (g) this.dismissed = { lineFrom: g.lineFrom, text: g.lineBefore, prev: g.prevLine };
         this.view.dispatch({ effects: refreshGhost.of(null) });
       }
       find(): ShownGhost | null {
@@ -843,10 +848,15 @@ export function createEditor(parent: HTMLElement, opts: EditorOptions): DraftEdi
         const line = view.state.doc.lineAt(sel.head);
         // 行の途中では出さない。`@` や `/` の補完の最中も出さない
         if (sel.head !== line.to || findAtQuery(line.text, line.from)) return null;
-        if (this.dismissed?.lineFrom === line.from && this.dismissed.text === line.text) return null;
+        // 行頭では前の行の続きを出す（前の行の終わりは、打ちかけの行でも前の文節として見る）
+        const prevLine = line.number > 1 ? view.state.doc.line(line.number - 1).text : "";
+        const d = this.dismissed;
+        if (d?.lineFrom === line.from && d.text === line.text && d.prev === prevLine) return null;
         this.dismissed = null;
-        const cands = hist.index.predict(line.text, docWithoutLine(view.state.doc, line.number), PREDICT_LIMIT);
-        return cands.length ? { ...cands[0], cands, selected: 0, armed: false, at: sel.head, lineFrom: line.from, lineBefore: line.text } : null;
+        const cands = hist.index.predict(line.text, docWithoutLine(view.state.doc, line.number), PREDICT_LIMIT, prevLine);
+        return cands.length
+          ? { ...cands[0], cands, selected: 0, armed: false, at: sel.head, lineFrom: line.from, lineBefore: line.text, prevLine }
+          : null;
       }
       destroy() {
         this.view.contentDOM.removeEventListener("compositionend", this.onComposed);

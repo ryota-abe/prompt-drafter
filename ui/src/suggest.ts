@@ -109,6 +109,9 @@ interface Line {
   tokens: [number, number][];
   /** 文節（索引を作るときに分ける） */
   ph?: PInfo[];
+  /** すぐ前・すぐ後ろの行（間に空行や使わない行がなければ。lines の中の位置） */
+  prev?: number;
+  next?: number;
 }
 
 /** [行, 文節] */
@@ -183,11 +186,32 @@ function makeLine(text: string): Line {
 
 function buildSource(text: string, meta: SourceMeta): Source {
   const lines: Line[] = [];
+  let prev: number | undefined;
   for (const raw of text.split("\n")) {
     const t = raw.replace(/\r$/, "");
-    if (t.trim() && t.length <= MAX_LINE) lines.push(makeLine(t));
+    if (!t.trim() || t.length > MAX_LINE) {
+      prev = undefined;
+      continue;
+    }
+    const line = makeLine(t);
+    if (prev !== undefined) {
+      line.prev = prev;
+      lines[prev].next = lines.length;
+    }
+    prev = lines.length;
+    lines.push(line);
   }
   return { text, meta, lines };
+}
+
+/** 中身のある最初・最後の文節の番号（なければ -1） */
+function firstPhrase(ph: PInfo[]): number {
+  return ph.findIndex((p) => p.start < p.to);
+}
+function lastPhrase(ph: PInfo[]): number {
+  let i = ph.length - 1;
+  while (i >= 0 && ph[i].start >= ph[i].to) i--;
+  return i;
 }
 
 // ---- 一覧の候補 ---------------------------------------------------------------------
@@ -222,6 +246,8 @@ export const KIND_ORDER: SuggestKind[] = ["word", "phrase", "url"];
 interface TypedPhrase {
   key: string;
   ckey: string | null;
+  /** 後ろで改行している（前の行の最後の文節） */
+  eol?: boolean;
 }
 
 interface Match {
@@ -314,15 +340,22 @@ export class SuggestIndex {
 
   /**
    * 予測の候補。lineBefore は今の行の先頭からカーソルまで（カーソルは行末にある前提）。
-   * extra は今編集している断片の、カーソルのある行を除いた本文。
+   * extra は今編集している断片の、カーソルのある行を空にした本文。
+   * prevLine はすぐ前の行。行頭（何も打っていない行）では、その最後の文節の後ろで改行していたところの、
+   * 次の行の最初の文節を出す。打ちかけの行でも、前の文節として前の行の終わりまで見る。
    */
-  predict(lineBefore: string, extra?: string, limit = PREDICT_LIMIT): Ghost[] {
-    if (!lineBefore.trim() || lineBefore.length > MAX_LINE) return [];
-    const tp = analyzeLine(lineBefore);
+  predict(lineBefore: string, extra?: string, limit = PREDICT_LIMIT, prevLine = ""): Ghost[] {
+    if (lineBefore.length > MAX_LINE) return [];
+    const prevPh = prevLine.trim() && prevLine.length <= MAX_LINE ? analyzeLine(prevLine).filter((p) => p.start < p.to) : [];
+    const prevCtx: TypedPhrase[] = prevPh.map((p, i) => ({ key: p.key, ckey: p.ckey, eol: i === prevPh.length - 1 }));
+    // 行頭：前の行の続き（次の行の最初の文節）を出す
+    const lineStart = !lineBefore.trim();
+    if (lineStart && !prevCtx.length) return [];
+    const tp = lineStart ? [] : analyzeLine(lineBefore);
     const last = tp[tp.length - 1];
     // 参照トークンや識別子の末尾の記号（`)` など）は区切りではない
-  const atBoundary = endsWithSep(lineBefore) && last.atomTo < lineBefore.length;
-    const ctx: TypedPhrase[] = (atBoundary ? tp : tp.slice(0, -1)).slice(-MAX_CONTEXT);
+    const atBoundary = lineStart || (endsWithSep(lineBefore) && last.atomTo < lineBefore.length);
+    const ctx: TypedPhrase[] = [...prevCtx, ...(atBoundary ? tp : tp.slice(0, -1))].slice(-MAX_CONTEXT);
     const partial = atBoundary ? "" : lineBefore.slice(last.start);
     const wordFrom = atBoundary ? lineBefore.length : last.start;
     // 文節の区切りの直後は、前の文節が短すぎるときは出さない（「の、」の後ろなど）
@@ -337,7 +370,7 @@ export class SuggestIndex {
       if (a) a.push(m);
       else matches.set(src, [m]);
     };
-    const partialOk = longEnough(partial) || (last.atom !== null && last.atomTo === lineBefore.length && last.atom !== "num");
+    const partialOk = !atBoundary && (longEnough(partial) || (last.atom !== null && last.atomTo === lineBefore.length && last.atom !== "num"));
 
     for (const src of sources) {
       const an = analysis(src);
@@ -354,8 +387,18 @@ export class SuggestIndex {
         const occs = [...(an.byKey.get(lc.key) ?? []), ...(lc.ckey ? (an.byCKey.get(lc.ckey) ?? []) : [])];
         for (const [li, pi] of occs) {
           const ph = src.lines[li].ph!;
+          if (lineStart) {
+            // 行の最後の文節で、すぐ後ろに行が続くところ
+            const ni = src.lines[li].next;
+            if (ni === undefined || pi !== lastPhrase(ph)) continue;
+            const nph = src.lines[ni].ph!;
+            const fi = firstPhrase(nph);
+            if (fi < 0) continue;
+            keep({ li: ni, end: nph[fi].start, ctx: contextScore(ctx, src, ni, fi), q: 1, exact: true, prefix: "" });
+            continue;
+          }
           if (pi + 1 >= ph.length) continue;
-          keep({ li, end: ph[pi + 1].start, ctx: contextScore(ctx, ph, pi + 1), q: 1, exact: true, prefix: "" });
+          keep({ li, end: ph[pi + 1].start, ctx: contextScore(ctx, src, li, pi + 1), q: 1, exact: true, prefix: "" });
         }
       } else {
         const pl = asciiLower(partial);
@@ -366,7 +409,7 @@ export class SuggestIndex {
           if (!line.lower.startsWith(pl, p.start)) continue;
           const end = p.start + partial.length;
           if (insideToken(line, end)) continue;
-          keep({ li, end, ctx: contextScore(ctx, line.ph!, pi), q: 1, exact: line.text.startsWith(partial, p.start), prefix: "" });
+          keep({ li, end, ctx: contextScore(ctx, src, li, pi), q: 1, exact: line.text.startsWith(partial, p.start), prefix: "" });
         }
         // 種類で一致（打ち終えた識別子・ブランチ名などの後ろ）
         const atomDone = last.atom && (last.atomTo < lineBefore.length || /^@\[/.test(partial));
@@ -377,7 +420,7 @@ export class SuggestIndex {
             const p = line.ph![pi];
             const s0 = tail ? p.atomTo + (line.text.slice(p.atomTo).length - line.text.slice(p.atomTo).trimStart().length) : p.atomTo;
             if (!line.lower.startsWith(tail, s0)) continue;
-            keep({ li, end: s0 + tail.length, ctx: contextScore(ctx, line.ph!, pi), q: CLASS_WEIGHT, exact: false, prefix: "" });
+            keep({ li, end: s0 + tail.length, ctx: contextScore(ctx, src, li, pi), q: CLASS_WEIGHT, exact: false, prefix: "" });
           }
         }
         // `github.com/…` のように https:// や www. を省いて打った URL
@@ -388,7 +431,7 @@ export class SuggestIndex {
               const line = src.lines[li];
               const p = line.ph![pi];
               if (!line.lower.startsWith(needle, p.start)) continue;
-              keep({ li, end: p.start + needle.length, ctx: contextScore(ctx, line.ph!, pi), q: 1, exact: true, prefix });
+              keep({ li, end: p.start + needle.length, ctx: contextScore(ctx, src, li, pi), q: 1, exact: true, prefix });
             }
             if (seen.size) break;
           }
@@ -485,12 +528,28 @@ function insideToken(line: Line, pos: number): boolean {
   return line.tokens.some(([a, b]) => a < pos && pos < b);
 }
 
-/** 前の文節が、ph[pi] の前にいくつ同じ順で並んでいるか（種類だけの一致は CLASS_WEIGHT） */
-function contextScore(ctx: TypedPhrase[], ph: PInfo[], pi: number): number {
+/**
+ * 前の文節が、行 li の文節 pi の前にいくつ同じ順で並んでいるか（種類だけの一致は CLASS_WEIGHT）。
+ * すぐ前の行にもさかのぼる。改行の位置も同じでなければ一致としない。
+ */
+function contextScore(ctx: TypedPhrase[], src: Source, li: number, pi: number): number {
   let score = 0;
-  for (let k = 1; k <= ctx.length && pi - k >= 0; k++) {
+  for (let k = 1; k <= ctx.length; k++) {
+    // 一つ前の文節（行頭の空白だけの文節は飛ばす）
+    let eol = false;
+    do pi--;
+    while (pi >= 0 && src.lines[li].ph![pi].start >= src.lines[li].ph![pi].to);
+    if (pi < 0) {
+      const prev = src.lines[li].prev;
+      if (prev === undefined) break;
+      li = prev;
+      pi = lastPhrase(src.lines[li].ph!);
+      eol = true;
+      if (pi < 0) break;
+    }
     const t = ctx[ctx.length - k];
-    const s = ph[pi - k];
+    const s = src.lines[li].ph![pi];
+    if (!!t.eol !== eol) break;
     if (t.key === s.key) score += 1;
     else if (t.ckey && t.ckey === s.ckey) score += CLASS_WEIGHT;
     else break;

@@ -631,6 +631,31 @@ await test("ゴーストテキストは行の途中や @ 補完の最中には�
   assert.equal(await ghost(page), null);
 });
 
+await test("改行した行頭では、前の行の終わりを見て次の行の最初の文節を出す", async (page) => {
+  await freshFragment(page);
+  await page.keyboard.type("リリース前の確認\nステージングに反映しました。\n動作確認をお願いします\n\nデモ環境に反映しました。");
+  assert.equal(await ghost(page), null);
+  await page.keyboard.press("Enter");
+  assert.equal(await ghost(page), "動作確認を");
+  // 行頭の予測は一覧を開かず、Enter は改行のまま
+  assert.equal(await page.locator(".predict-list:not([hidden])").count(), 0);
+  await page.keyboard.press("Enter");
+  assert.ok((await text(page)).endsWith("デモ環境に反映しました。\n\n"), await text(page));
+  assert.equal(await ghost(page), null);
+  // 消して行頭に戻ったときも出す。Tab で確定するとすぐ次の文節を出す
+  await page.keyboard.press("Backspace");
+  assert.equal(await ghost(page), "動作確認を");
+  await page.keyboard.press("Tab");
+  assert.ok((await text(page)).endsWith("デモ環境に反映しました。\n動作確認を"), await text(page));
+  assert.equal(await ghost(page), "お願いします");
+  // カーソルを動かして空行に来ただけでは出さない
+  await page.keyboard.press("Control+End");
+  await page.keyboard.press("Enter");
+  await page.keyboard.press("ArrowUp");
+  await page.keyboard.press("ArrowDown");
+  assert.equal(await ghost(page), null);
+});
+
 await test("https:// を省いて打った URL をクリップボード履歴から補完する", async (page) => {
   await freshFragment(page);
   await page.keyboard.type("github.com/ex");
@@ -684,6 +709,11 @@ await test("Ctrl+Space の一覧で部分一致の候補を選んで挿入する
   await page.waitForSelector(".hist-popup:not([hidden])");
   await page.keyboard.press("Escape");
   await page.waitForSelector(".hist-popup", { state: "hidden" });
+  assert.equal(await hiddenCount(page), 0);
+  // 行頭の予測（前の行「提案してください」の続き）が出ていれば、Esc はそれを消すだけ
+  assert.ok(await ghost(page));
+  await page.keyboard.press("Escape");
+  assert.equal(await ghost(page), null);
   assert.equal(await hiddenCount(page), 0);
   // 候補が出ていなければ小窓を隠す
   await page.keyboard.press("Escape");
