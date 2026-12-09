@@ -71,11 +71,15 @@ export interface CallerInput extends InputSnapshot {
 /** auto: 取り込んだ断片なら差分だけ、replaceAll: 呼び出し元で Ctrl+A してから全体、copy: クリップボードに入れるだけ */
 export type SendMode = "auto" | "replaceAll" | "copy";
 
-export type ConfirmReason = "edited" | "inputChanged" | "unreadable" | "targetChanged";
+export type ConfirmReason = "edited" | "inputChanged" | "unreadable" | "targetChanged" | "selectFailed";
 
 export type SendOutcome =
   /** images: 貼り付けた画像の枚数。imageNote: 送れなかった画像があるときの知らせ */
   | { kind: "sent"; fragment: Fragment; images: number; imageNote: string | null }
+  /** 貼ったが、呼び出し元の入力欄が思った中身になっていない。送信は記録し、アーカイブはしない（画像は送らない） */
+  | { kind: "mismatch"; fragment: Fragment }
+  /** 貼り付けても呼び出し元の入力欄が変わらなかった（送る文はクリップボードにある） */
+  | { kind: "notPasted" }
   | { kind: "copied"; fragment: Fragment }
   /** 取り込んだまま何も変えていないので送らなかった */
   | { kind: "unchanged" }

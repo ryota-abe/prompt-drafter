@@ -102,9 +102,66 @@ pub fn plan_send(origin: &InputSnapshot, rendered: &str) -> SendPlan {
     SendPlan::Insert(x.to_string())
 }
 
+/// 貼り付けたあとの入力欄が思ったとおりになったか（[`check_paste`]）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PasteCheck {
+    /// 貼った文字列が入り、選択範囲が置き換わった
+    Ok,
+    /// 入力欄が貼る前のまま
+    NotPasted,
+    /// 変わったが、思った中身でない（二重に入った、選択範囲が置き換わらずに足された、など）
+    Mismatch,
+}
+
+/// 貼る前の入力欄 `before` に `pasted` を貼り付けたあと、入力欄が `after` になったかを調べる。
+///
+/// 入力欄によって改行や空白の扱いが違い（contenteditable の段落、`&nbsp;`）、キャレットの位置を
+/// 読めないこともあるので、空白を除き、貼った位置は問わずに比べる。
+/// 「入っていない」「選択範囲が残ったまま足された」「二重に入った」を見分けられれば十分。
+pub fn check_paste(before: &InputSnapshot, pasted: &str, after: &InputSnapshot) -> PasteCheck {
+    let squash = |s: &str| -> Vec<char> { s.chars().filter(|c| !c.is_whitespace()).collect() };
+    let (was, now, x) = (squash(&before.text()), squash(&after.text()), squash(pasted));
+    if now == squash(&format!("{}{}{}", before.before, pasted, before.after)) {
+        return PasteCheck::Ok;
+    }
+    if now == was {
+        return if x.is_empty() { PasteCheck::Ok } else { PasteCheck::NotPasted };
+    }
+    // キャレットの位置が違っていても、選択範囲が置き換わって、貼った文字列がそのまま入っていればよい
+    let expected_len = was.len() - squash(&before.selected).len() + x.len();
+    let contains = x.is_empty() || now.windows(x.len()).any(|w| w == x.as_slice());
+    if now.len() == expected_len && contains {
+        PasteCheck::Ok
+    } else {
+        PasteCheck::Mismatch
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn checks_the_field_after_paste() {
+        let empty = snap("", "", "");
+        assert_eq!(check_paste(&snap("fix ", "", " bug"), "login", &snap("fix login", "", " bug")), PasteCheck::Ok);
+        // 選択範囲は置き換わる
+        assert_eq!(check_paste(&snap("", "old text", ""), "new", &snap("new", "", "")), PasteCheck::Ok);
+        // 改行や空白の扱いの違いは問わない
+        assert_eq!(check_paste(&empty, "a\n\nb  c", &snap("a\nb c", "", "")), PasteCheck::Ok);
+        // キャレットの位置を読めず末尾にあるものとしたが、実際は途中に入った
+        assert_eq!(check_paste(&snap("ab", "", ""), "X", &snap("aX", "", "b")), PasteCheck::Ok);
+
+        // 入っていない
+        assert_eq!(check_paste(&snap("abc", "", ""), "X", &snap("abc", "", "")), PasteCheck::NotPasted);
+        assert_eq!(check_paste(&snap("", "abc", ""), "X", &snap("", "abc", "")), PasteCheck::NotPasted);
+        // 置き換えのつもりが後ろに足された
+        assert_eq!(check_paste(&snap("", "old", ""), "new", &snap("oldnew", "", "")), PasteCheck::Mismatch);
+        // 二重に入った
+        assert_eq!(check_paste(&empty, "hello", &snap("hellohello", "", "")), PasteCheck::Mismatch);
+        // 途中までしか入っていない
+        assert_eq!(check_paste(&empty, "hello", &snap("hel", "", "")), PasteCheck::Mismatch);
+    }
 
     fn snap(b: &str, s: &str, a: &str) -> InputSnapshot {
         InputSnapshot::new(b, s, a)

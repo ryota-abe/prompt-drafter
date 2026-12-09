@@ -342,12 +342,18 @@ export function mockBackend(): Backend {
     __mockCaller: InputSnapshot | null;
     /** ホットキーで呼び出したことにする。input は呼び出し元のテキスト欄の中身（テキスト欄でなければ null） */
     __mockSummon: (input: InputSnapshot | null) => void;
+    /** 次の送信で起きたことにする貼り付けの失敗（1 回で戻る） */
+    __mockPasteFailure: "notPasted" | "mismatch" | "selectFailed" | null;
+    /** 送信にかかる時間（ms）。二重に送らないことを確かめるため */
+    __mockSendDelay: number;
   };
   w.__mockSent = [];
   w.__mockCopied = [];
   w.__mockCopiedImages = [];
   w.__mockHidden = 0;
   w.__mockCaller = null;
+  w.__mockPasteFailure = null;
+  w.__mockSendDelay = 0;
   let summoned: ((s: AppState, input: CallerInput | null) => void) | null = null;
   let lastInput: InputSnapshot | null = null;
   w.__mockSummon = (raw) => {
@@ -531,9 +537,17 @@ export function mockBackend(): Backend {
         if (!sameInput(snapshot(w.__mockCaller), f.origin)) return confirm("inputChanged");
         paste = plan === "unchanged" ? "" : plan;
       }
-      w.__mockSent.push({ text: paste, keep, selectAll: mode === "replaceAll", ...(f.attachments.length ? { images: f.attachments.length } : {}) });
-      const fragment = update(id, { status: keep ? f.status : "archived", lastSentAt: Date.now(), lastSentTo: target.displayName, origin: null });
-      return { kind: "sent", fragment, images: f.attachments.length, imageNote: null };
+      if (w.__mockSendDelay) await new Promise((r) => setTimeout(r, w.__mockSendDelay));
+      const failure = w.__mockPasteFailure;
+      w.__mockPasteFailure = null;
+      if (failure === "selectFailed" && mode === "replaceAll") return confirm("selectFailed");
+      if (failure === "notPasted") return { kind: "notPasted" };
+      const images = failure === "mismatch" ? 0 : f.attachments.length;
+      w.__mockSent.push({ text: paste, keep, selectAll: mode === "replaceAll", ...(images ? { images } : {}) });
+      const sent = { lastSentAt: Date.now(), lastSentTo: target.displayName, origin: null };
+      if (failure === "mismatch") return { kind: "mismatch", fragment: update(id, sent) };
+      const fragment = update(id, { status: keep ? f.status : "archived", ...sent });
+      return { kind: "sent", fragment, images, imageNote: null };
     },
     async importCaller(workspaceId, reuseId) {
       if (!lastInput) throw new Error("呼び出し元の入力がありません");

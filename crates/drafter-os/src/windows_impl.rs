@@ -1,7 +1,7 @@
 //! Windows の実装。
 
 use crate::clip_image::ClipImage;
-use crate::{CallerAnchor, CallerContext, CallerInput, Platform, Rect, TargetWindow};
+use crate::{CallerAnchor, CallerContext, CallerInput, Platform, Rect, Shortcut, TargetWindow};
 use anyhow::{anyhow, bail, Result};
 use std::time::Duration;
 use windows::core::{w, PWSTR};
@@ -173,30 +173,6 @@ fn focus(h: HWND) -> Result<()> {
     }
 }
 
-/// `target` にフォーカスを戻して（Ctrl+A して）Ctrl+V を送る。
-fn send_paste(target: &TargetWindow, select_all: bool) -> Result<()> {
-    let h = hwnd(target.handle);
-    focus(h)?;
-    std::thread::sleep(Duration::from_millis(60));
-    // Ctrl+Shift+Enter などで押されたままの修飾キーを離してから（Ctrl+A して）Ctrl+V
-    let mut inputs = vec![
-        key(VK_SHIFT, true),
-        key(VK_MENU, true),
-        key(VK_LWIN, true),
-        key(VK_RWIN, true),
-        key(VK_CONTROL, false),
-    ];
-    if select_all {
-        inputs.extend([key(VK_A, false), key(VK_A, true)]);
-    }
-    inputs.extend([key(VK_V, false), key(VK_V, true), key(VK_CONTROL, true)]);
-    let sent = unsafe { SendInput(&inputs, std::mem::size_of::<INPUT>() as i32) };
-    if sent as usize != inputs.len() {
-        bail!("キー入力を送れませんでした");
-    }
-    Ok(())
-}
-
 impl Platform for WindowsPlatform {
     fn foreground_window(&self) -> Option<TargetWindow> {
         unsafe {
@@ -212,26 +188,39 @@ impl Platform for WindowsPlatform {
         }
     }
 
-    fn paste_into(&self, target: &TargetWindow, text: &str, select_all: bool) -> Result<()> {
-        set_clipboard_text(text)?;
-        send_paste(target, select_all)
-    }
-
-    fn paste_image(&self, target: &TargetWindow, mime: &str, data: &[u8]) -> Result<()> {
-        set_clipboard_image(mime, data)?;
-        send_paste(target, false)
-    }
-
-    fn copy_image(&self, mime: &str, data: &[u8]) -> Result<()> {
-        set_clipboard_image(mime, data)
-    }
-
     fn focus_window(&self, target: &TargetWindow) -> Result<()> {
         focus(hwnd(target.handle))
     }
 
+    fn send_shortcut(&self, shortcut: Shortcut) -> Result<()> {
+        let vk = match shortcut {
+            Shortcut::SelectAll => VK_A,
+            Shortcut::Paste => VK_V,
+        };
+        // Ctrl+Shift+Enter などで押されたままの修飾キーを離してから送る
+        let inputs = [
+            key(VK_SHIFT, true),
+            key(VK_MENU, true),
+            key(VK_LWIN, true),
+            key(VK_RWIN, true),
+            key(VK_CONTROL, false),
+            key(vk, false),
+            key(vk, true),
+            key(VK_CONTROL, true),
+        ];
+        let sent = unsafe { SendInput(&inputs, std::mem::size_of::<INPUT>() as i32) };
+        if sent as usize != inputs.len() {
+            bail!("キー入力を送れませんでした");
+        }
+        Ok(())
+    }
+
     fn copy_text(&self, text: &str) -> Result<()> {
         set_clipboard_text(text)
+    }
+
+    fn copy_image(&self, mime: &str, data: &[u8]) -> Result<()> {
+        set_clipboard_image(mime, data)
     }
 
     fn clipboard_history(&self, limit: usize) -> Vec<String> {

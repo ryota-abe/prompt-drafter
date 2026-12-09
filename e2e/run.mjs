@@ -945,6 +945,54 @@ await test("呼び出し元の入力が変わっていたら確認を出し、�
   assert.equal(await text(page), "fix it", "断片はアーカイブしない");
 });
 
+// ---- 貼り付けの確かめ ----
+
+await test("Ctrl+Enter を続けて押しても二重に送らない", async (page) => {
+  await page.evaluate(() => (window.__mockSendDelay = 300));
+  await page.click(".cm-content");
+  await page.keyboard.press("Control+Enter");
+  await page.keyboard.press("Control+Enter");
+  await page.waitForSelector(".toast:has-text('アーカイブ')");
+  await page.waitForTimeout(400);
+  assert.equal((await sends(page)).length, 1);
+});
+
+await test("貼り付けられなかったら知らせ、断片をアーカイブしない", async (page) => {
+  const title = await selectedTitle(page);
+  await page.evaluate(() => (window.__mockPasteFailure = "notPasted"));
+  await page.click(".cm-content");
+  await page.keyboard.press("Control+Enter");
+  await page.waitForSelector(".toast.error:has-text('貼り付けられませんでした')");
+  assert.equal(await selectedTitle(page), title);
+  assert.deepEqual(await sends(page), []);
+});
+
+await test("入力欄が送った文と違えば知らせ、断片を残す", async (page) => {
+  const title = await selectedTitle(page);
+  await page.evaluate(() => (window.__mockPasteFailure = "mismatch"));
+  await page.click(".cm-content");
+  await page.keyboard.press("Control+Enter");
+  await page.waitForSelector(".toast.error:has-text('確かめてください')");
+  assert.equal(await selectedTitle(page), title);
+  assert.equal((await sends(page)).length, 1);
+});
+
+await test("置き換えで入力欄を選択できなければ確認を出す", async (page) => {
+  await summon(page, field("fix the bug"));
+  await page.keyboard.press("Control+Home");
+  await page.keyboard.press("Delete");
+  await page.keyboard.press("Control+Enter");
+  await page.waitForSelector("#send-confirm[open]");
+  await page.evaluate(() => (window.__mockPasteFailure = "selectFailed"));
+  await page.click("#confirm-replace");
+  await page.waitForFunction(() => document.querySelector("#confirm-message")?.textContent.includes("選択できなかった"));
+  assert.deepEqual(await sends(page), []);
+  // もう一度置き換えれば送れる
+  await page.click("#confirm-replace");
+  await page.waitForSelector(".toast:has-text('アーカイブ')");
+  assert.deepEqual(await sends(page), [{ text: "ix the bug", keep: false, selectAll: true }]);
+});
+
 // ---- 画像の添付（docs/image-attachments.md） ----
 
 const PNG_1X1 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
