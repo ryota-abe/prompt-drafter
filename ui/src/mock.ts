@@ -329,11 +329,17 @@ export function mockBackend(): Backend {
     __mockCaller: InputSnapshot | null;
     /** ホットキーで呼び出したことにする。input は呼び出し元のテキスト欄の中身（テキスト欄でなければ null） */
     __mockSummon: (input: InputSnapshot | null) => void;
+    /** 次の送信で起きたことにする貼り付けの失敗（1 回で戻る） */
+    __mockPasteFailure: "notPasted" | "mismatch" | "selectFailed" | null;
+    /** 送信にかかる時間（ms）。二重に送らないことを確かめるため */
+    __mockSendDelay: number;
   };
   w.__mockSent = [];
   w.__mockCopied = [];
   w.__mockHidden = 0;
   w.__mockCaller = null;
+  w.__mockPasteFailure = null;
+  w.__mockSendDelay = 0;
   let summoned: ((s: AppState, input: CallerInput | null) => void) | null = null;
   let lastInput: InputSnapshot | null = null;
   w.__mockSummon = (raw) => {
@@ -471,8 +477,15 @@ export function mockBackend(): Backend {
         if (!sameInput(snapshot(w.__mockCaller), f.origin)) return confirm("inputChanged");
         paste = plan;
       }
+      if (w.__mockSendDelay) await new Promise((r) => setTimeout(r, w.__mockSendDelay));
+      const failure = w.__mockPasteFailure;
+      w.__mockPasteFailure = null;
+      if (failure === "selectFailed" && mode === "replaceAll") return confirm("selectFailed");
+      if (failure === "notPasted") return { kind: "notPasted" };
       w.__mockSent.push({ text: paste, keep, selectAll: mode === "replaceAll" });
-      const fragment = update(id, { status: keep ? f.status : "archived", lastSentAt: Date.now(), lastSentTo: target.displayName, origin: null });
+      const sent = { lastSentAt: Date.now(), lastSentTo: target.displayName, origin: null };
+      if (failure === "mismatch") return { kind: "mismatch", fragment: update(id, sent) };
+      const fragment = update(id, { status: keep ? f.status : "archived", ...sent });
       return { kind: "sent", fragment };
     },
     async importCaller(workspaceId, reuseId) {
