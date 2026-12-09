@@ -4,6 +4,7 @@
 //! `@` 補完、タイトル提案、送信用の展開）をまとめている。Linux 上でそのまま
 //! テストできるようにするため、Tauri や Windows API には触れない。
 
+pub mod attachment;
 pub mod backup;
 pub mod caller;
 pub mod complete;
@@ -15,6 +16,7 @@ pub mod title;
 pub mod token;
 pub mod workspace;
 
+pub use attachment::Attachment;
 pub use backup::{ExportData, ImportSummary};
 pub use caller::{plan_send, InputSnapshot, Origin, SendPlan};
 pub use complete::{complete, Candidate, CompleteContext, Kind};

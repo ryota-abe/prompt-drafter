@@ -31,6 +31,21 @@ export interface Fragment {
   displayTitle: string;
   /** 呼び出し元の入力欄から取り込んだ断片の取り込み元（送信するまで） */
   origin: Origin | null;
+  /** 添付した画像（添付した順。中身は attachmentData で読む） */
+  attachments: Attachment[];
+}
+
+/** 断片に添付した画像（docs/image-attachments.md） */
+export interface Attachment {
+  id: string;
+  fragmentId: string;
+  position: number;
+  mime: string;
+  /** 元のファイル名（ドロップしたとき） */
+  name: string | null;
+  /** 大きさ（バイト） */
+  size: number;
+  createdAt: number;
 }
 
 /** 呼び出し元の入力欄の中身。キャレットの前、選択範囲、キャレットの後（改行などはそろえてある） */
@@ -59,7 +74,8 @@ export type SendMode = "auto" | "replaceAll" | "copy";
 export type ConfirmReason = "edited" | "inputChanged" | "unreadable" | "targetChanged";
 
 export type SendOutcome =
-  | { kind: "sent"; fragment: Fragment }
+  /** images: 貼り付けた画像の枚数。imageNote: 送れなかった画像があるときの知らせ */
+  | { kind: "sent"; fragment: Fragment; images: number; imageNote: string | null }
   | { kind: "copied"; fragment: Fragment }
   /** 取り込んだまま何も変えていないので送らなかった */
   | { kind: "unchanged" }
@@ -120,6 +136,7 @@ export interface ImportSummary {
   fragmentsUpdated: number;
   fragmentsSkipped: number;
   sendsAdded: number;
+  attachmentsAdded: number;
 }
 
 export interface Backend {
@@ -146,6 +163,14 @@ export interface Backend {
   setStatus(id: string, status: Status): Promise<Fragment>;
   duplicate(id: string): Promise<Fragment>;
   deleteFragment(id: string): Promise<void>;
+
+  /** 断片に画像を添付する。data は画像のバイト列の base64 */
+  addAttachment(fragmentId: string, name: string | null, data: string): Promise<Fragment>;
+  removeAttachment(id: string): Promise<Fragment>;
+  /** 添付した画像の中身（data URL） */
+  attachmentData(id: string): Promise<string>;
+  /** 添付した画像をクリップボードに入れる */
+  copyAttachment(id: string): Promise<void>;
 
   complete(workspaceId: string, kind: Kind | null, query: string): Promise<Candidate[]>;
   touchRef(workspaceId: string, token: string): Promise<void>;
@@ -204,6 +229,10 @@ async function tauriBackend(): Promise<Backend> {
     setStatus: (id, status) => invoke("set_status", { id, status }),
     duplicate: (id) => invoke("duplicate", { id }),
     deleteFragment: (id) => invoke("delete_fragment", { id }),
+    addAttachment: (fragmentId, name, data) => invoke("add_attachment", { fragmentId, name, data }),
+    removeAttachment: (id) => invoke("remove_attachment", { id }),
+    attachmentData: (id) => invoke("attachment_data", { id }),
+    copyAttachment: (id) => invoke("copy_attachment", { id }),
     complete: (workspaceId, kind, query) => invoke("complete", { workspaceId, kind, query }),
     touchRef: (workspaceId, token) => invoke("touch_ref", { workspaceId, token }),
     touchFragment: (id) => invoke("touch_fragment", { id }),

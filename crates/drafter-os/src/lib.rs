@@ -7,6 +7,7 @@
 //! 小窓を呼び出し元の入力欄のそばに出すための位置の計算（[`place_popover`]）も
 //! OS に依存しない形でここに置く。
 
+pub mod clip_image;
 mod popover;
 
 pub use popover::{place_popover, CallerAnchor, Rect};
@@ -93,6 +94,13 @@ pub trait Platform: Send + Sync {
     /// `text` をクリップボードに入れるだけ。
     fn copy_text(&self, text: &str) -> Result<()>;
 
+    /// 画像（`mime` の形式のバイト列）をクリップボードに入れ、`target` にフォーカスを戻して Ctrl+V を送る。
+    /// 続けて貼るときは、送信先がクリップボードを読み終えるまで呼び出し側で待つこと。
+    fn paste_image(&self, target: &TargetWindow, mime: &str, data: &[u8]) -> Result<()>;
+
+    /// 画像をクリップボードに入れるだけ。
+    fn copy_image(&self, mime: &str, data: &[u8]) -> Result<()>;
+
     /// Windows のクリップボード履歴（新しい順のテキストのみ）。
     /// 利用者が履歴を有効にしていて、アプリにフォーカスがあるときだけ読める。
     fn clipboard_history(&self, limit: usize) -> Vec<String>;
@@ -124,12 +132,25 @@ pub struct Pasted {
     pub select_all: bool,
 }
 
+/// 貼り付けた画像（[`DummyPlatform`] が記録する）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PastedImage {
+    pub target: TargetWindow,
+    pub mime: String,
+    pub size: usize,
+}
+
 /// 何もしない実装。貼り付けた内容を記録するので、テストで送信の流れを確かめられる。
 #[derive(Default)]
 pub struct DummyPlatform {
     pub foreground: Mutex<Option<TargetWindow>>,
     pub pasted: Mutex<Vec<Pasted>>,
     pub copied: Mutex<Vec<String>>,
+    pub pasted_images: Mutex<Vec<PastedImage>>,
+    /// コピーした画像（形式と大きさ）
+    pub copied_images: Mutex<Vec<(String, usize)>>,
+    /// 画像の貼り付けを失敗させる（テスト用）
+    pub fail_images: Mutex<bool>,
     pub history: Mutex<Vec<String>>,
     /// 呼び出し元の入力欄の中身（`caller_input` が返す）
     pub input: Mutex<Option<CallerInput>>,
@@ -158,6 +179,19 @@ impl Platform for DummyPlatform {
         Ok(())
     }
 
+    fn paste_image(&self, target: &TargetWindow, mime: &str, data: &[u8]) -> Result<()> {
+        if *self.fail_images.lock().unwrap() {
+            anyhow::bail!("画像を貼り付けられませんでした");
+        }
+        self.pasted_images.lock().unwrap().push(PastedImage { target: target.clone(), mime: mime.into(), size: data.len() });
+        Ok(())
+    }
+
+    fn copy_image(&self, mime: &str, data: &[u8]) -> Result<()> {
+        self.copied_images.lock().unwrap().push((mime.into(), data.len()));
+        Ok(())
+    }
+
     fn caller_input(&self, _target: &TargetWindow) -> Option<CallerInput> {
         self.input.lock().unwrap().clone()
     }
@@ -180,6 +214,12 @@ impl<P: Platform + ?Sized> Platform for Arc<P> {
     }
     fn copy_text(&self, text: &str) -> Result<()> {
         (**self).copy_text(text)
+    }
+    fn paste_image(&self, target: &TargetWindow, mime: &str, data: &[u8]) -> Result<()> {
+        (**self).paste_image(target, mime, data)
+    }
+    fn copy_image(&self, mime: &str, data: &[u8]) -> Result<()> {
+        (**self).copy_image(mime, data)
     }
     fn clipboard_history(&self, limit: usize) -> Vec<String> {
         (**self).clipboard_history(limit)

@@ -2,6 +2,8 @@
 
 mod state;
 
+use base64::engine::general_purpose::STANDARD as BASE64;
+use base64::Engine;
 use drafter_core::backup::ImportSummary;
 use drafter_core::complete::{complete as run_complete, Candidate, CompleteContext, Kind};
 use drafter_core::store::Status;
@@ -124,6 +126,44 @@ fn duplicate(app: State<'_, App>, id: String) -> CmdResult<FragmentView> {
 #[tauri::command]
 fn delete_fragment(app: State<'_, App>, id: String) -> CmdResult<()> {
     app.store().delete_fragment(&id).map_err(err)
+}
+
+// ---- 添付した画像（docs/image-attachments.md） ---------------------------------------
+
+/// 断片に画像を添付する。`data` は画像のバイト列の base64。
+#[tauri::command]
+fn add_attachment(app: State<'_, App>, fragment_id: String, name: Option<String>, data: String) -> CmdResult<FragmentView> {
+    let bytes = BASE64.decode(data.as_bytes()).map_err(|_| "画像を読めませんでした".to_string())?;
+    let f = {
+        let store = app.store();
+        store.add_attachment(&fragment_id, name.as_deref(), &bytes).map_err(err)?;
+        store.get_fragment(&fragment_id).map_err(err)?
+    };
+    Ok(app.view(f))
+}
+
+#[tauri::command]
+fn remove_attachment(app: State<'_, App>, id: String) -> CmdResult<FragmentView> {
+    let f = {
+        let store = app.store();
+        let fragment_id = store.remove_attachment(&id).map_err(err)?;
+        store.get_fragment(&fragment_id).map_err(err)?
+    };
+    Ok(app.view(f))
+}
+
+/// 添付した画像の中身（data URL）。サムネイルと拡大表示に使う。
+#[tauri::command]
+async fn attachment_data(app: State<'_, App>, id: String) -> CmdResult<String> {
+    let (mime, data) = app.store().attachment_data(&id).map_err(err)?;
+    Ok(format!("data:{mime};base64,{}", BASE64.encode(data)))
+}
+
+/// 添付した画像をクリップボードに入れる（送れなかったときに手で貼るため）。
+#[tauri::command]
+async fn copy_attachment(app: State<'_, App>, id: String) -> CmdResult<()> {
+    let (mime, data) = app.store().attachment_data(&id).map_err(err)?;
+    app.platform.copy_image(&mime, &data).map_err(err)
 }
 
 // ---- 補完 -------------------------------------------------------------------
@@ -518,6 +558,10 @@ pub fn run() {
             set_status,
             duplicate,
             delete_fragment,
+            add_attachment,
+            remove_attachment,
+            attachment_data,
+            copy_attachment,
             complete,
             touch_ref,
             touch_fragment,

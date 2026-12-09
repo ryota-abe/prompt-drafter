@@ -139,6 +139,7 @@ impl Store {
     fn init(conn: Connection) -> Result<Self> {
         conn.pragma_update(None, "journal_mode", "WAL").ok();
         conn.execute_batch(SCHEMA)?;
+        conn.execute_batch(crate::attachment::SCHEMA)?;
         // 以前の版の DB には取り込み元の列がない
         let has_origin = conn
             .prepare("SELECT 1 FROM pragma_table_info('fragments') WHERE name = 'origin'")?
@@ -289,10 +290,13 @@ impl Store {
     /// アーカイブした断片などを、作業中の新しい断片として複製する。
     pub fn duplicate(&self, id: &str) -> Result<Fragment> {
         let src = self.get_fragment(id)?;
-        self.create_fragment(&src.workspace_id, &src.body)
+        let f = self.create_fragment(&src.workspace_id, &src.body)?;
+        self.copy_attachments(id, &f.id)?;
+        Ok(f)
     }
 
     pub fn delete_fragment(&self, id: &str) -> Result<()> {
+        self.conn.execute("DELETE FROM attachments WHERE fragment_id = ?1", [id])?;
         self.conn.execute("DELETE FROM fragments WHERE id = ?1", [id])?;
         Ok(())
     }

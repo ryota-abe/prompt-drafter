@@ -3,6 +3,7 @@
 
 import type {
   AppState,
+  Attachment,
   Backend,
   Candidate,
   CallerInput,
@@ -87,6 +88,7 @@ function frag(body: string, opts: Partial<Fragment> = {}): Fragment {
     lastSentTo: null,
     displayTitle: "",
     origin: null,
+    attachments: [],
     ...opts,
   };
   return withTitles(f);
@@ -320,9 +322,20 @@ export function mockBackend(): Backend {
     target: { handle: 1, title: "auth.ts - web - Cursor", app: "Cursor", displayName: "Cursor" },
     repoStatus: status(),
   });
+  // 添付した画像の中身（ID → 形式と base64）
+  const images = new Map<string, { mime: string; data: string }>();
+  const sniff = (b64: string) => {
+    const head = atob(b64.slice(0, 16));
+    if (head.startsWith("\x89PNG")) return "image/png";
+    if (head.startsWith("\xff\xd8\xff")) return "image/jpeg";
+    if (head.startsWith("GIF8")) return "image/gif";
+    if (head.startsWith("RIFF") && head.slice(8, 12) === "WEBP") return "image/webp";
+    return null;
+  };
   const w = window as unknown as {
-    __mockSent: { text: string; keep: boolean; selectAll: boolean }[];
+    __mockSent: { text: string; keep: boolean; selectAll: boolean; images?: number }[];
     __mockCopied: string[];
+    __mockCopiedImages: string[];
     __mockHidden: number;
     __mockFiles: Record<string, string>;
     /** 呼び出し元の入力欄の今の中身（送るときに読み直す）。null は読めない */
@@ -332,6 +345,7 @@ export function mockBackend(): Backend {
   };
   w.__mockSent = [];
   w.__mockCopied = [];
+  w.__mockCopiedImages = [];
   w.__mockHidden = 0;
   w.__mockCaller = null;
   let summoned: ((s: AppState, input: CallerInput | null) => void) | null = null;
@@ -376,8 +390,9 @@ export function mockBackend(): Backend {
       return lastExport ?? Object.keys(w.__mockFiles)[0] ?? null;
     },
     async exportData(path) {
-      const strip = ({ displayTitle: _d, ...f }: Fragment) => f;
-      const data = { format: "prompt-drafter-export", version: 1, exportedAt: Date.now(), workspaces, fragments: fragments.map(strip), sends: [] };
+      const strip = ({ displayTitle: _d, attachments: _a, ...f }: Fragment) => f;
+      const attachments = fragments.flatMap((f) => f.attachments.map((a) => ({ ...a, size: undefined, data: images.get(a.id)!.data })));
+      const data = { format: "prompt-drafter-export", version: 2, exportedAt: Date.now(), workspaces, fragments: fragments.map(strip), sends: [], attachments };
       w.__mockFiles[path] = JSON.stringify(data, null, 2);
       lastExport = path;
       return fragments.length;
@@ -387,15 +402,23 @@ export function mockBackend(): Backend {
       if (text === undefined) throw new Error(`${path} を読めませんでした`);
       const data = JSON.parse(text);
       if (data.format !== "prompt-drafter-export") throw new Error("プロンプト下書きツールの書き出しファイルではありません");
-      const sum: ImportSummary = { workspacesAdded: 0, workspacesSkipped: 0, fragmentsAdded: 0, fragmentsUpdated: 0, fragmentsSkipped: 0, sendsAdded: 0 };
+      const sum: ImportSummary = { workspacesAdded: 0, workspacesSkipped: 0, fragmentsAdded: 0, fragmentsUpdated: 0, fragmentsSkipped: 0, sendsAdded: 0, attachmentsAdded: 0 };
+      type FileAttachment = Attachment & { data: string };
+      const fileImages = (data.attachments ?? []) as FileAttachment[];
+      const withImages = (x: Fragment): Fragment => {
+        const list = fileImages.filter((a) => a.fragmentId === x.id);
+        for (const a of list) images.set(a.id, { mime: a.mime, data: a.data });
+        sum.attachmentsAdded += list.length;
+        return withTitles({ ...x, attachments: list.map(({ data, ...a }) => ({ ...a, size: atob(data).length })) });
+      };
       for (const x of (data.workspaces ?? []) as Workspace[]) {
         if (workspaces.some((y) => y.id === x.id)) sum.workspacesSkipped++;
         else (workspaces.push(x), sum.workspacesAdded++);
       }
       for (const x of (data.fragments ?? []) as Fragment[]) {
         const local = fragments.find((y) => y.id === x.id);
-        if (!local) (fragments.push(withTitles(x)), sum.fragmentsAdded++);
-        else if (x.updatedAt > local.updatedAt) (fragments = fragments.map((y) => (y.id === x.id ? withTitles(x) : y)), sum.fragmentsUpdated++);
+        if (!local) (fragments.push(withImages(x)), sum.fragmentsAdded++);
+        else if (x.updatedAt > local.updatedAt) (fragments = fragments.map((y) => (y.id === x.id ? withImages(x) : y)), sum.fragmentsUpdated++);
         else sum.fragmentsSkipped++;
       }
       return sum;
@@ -419,12 +442,49 @@ export function mockBackend(): Backend {
     },
     async duplicate(id) {
       const src = find(id);
-      const f = frag(src.body, { updatedAt: Date.now() });
+      const attachments = src.attachments.map((a) => {
+        const copy = { ...a, id: crypto.randomUUID() };
+        images.set(copy.id, images.get(a.id)!);
+        return copy;
+      });
+      const f = frag(src.body, { updatedAt: Date.now(), attachments });
       fragments.push(f);
       return f;
     },
     async deleteFragment(id) {
       fragments = fragments.filter((f) => f.id !== id);
+    },
+    async addAttachment(fragmentId, name, data) {
+      const f = find(fragmentId);
+      const mime = sniff(data);
+      if (!mime) throw new Error("PNG・JPEG・GIF・WebP の画像だけ添付できます");
+      if (f.attachments.length >= 20) throw new Error("画像は 1 つの断片に 20 枚までです");
+      const a: Attachment = {
+        id: crypto.randomUUID(),
+        fragmentId,
+        position: f.attachments.length ? f.attachments[f.attachments.length - 1].position + 1 : 0,
+        mime,
+        name,
+        size: atob(data).length,
+        createdAt: Date.now(),
+      };
+      images.set(a.id, { mime, data });
+      return update(fragmentId, { attachments: [...f.attachments, a] });
+    },
+    async removeAttachment(id) {
+      const f = fragments.find((x) => x.attachments.some((a) => a.id === id));
+      if (!f) throw new Error("画像が見つかりません");
+      images.delete(id);
+      return update(f.id, { attachments: f.attachments.filter((a) => a.id !== id) });
+    },
+    async attachmentData(id) {
+      const img = images.get(id);
+      if (!img) throw new Error("画像が見つかりません");
+      return `data:${img.mime};base64,${img.data}`;
+    },
+    async copyAttachment(id) {
+      if (!images.has(id)) throw new Error("画像が見つかりません");
+      w.__mockCopiedImages.push(id);
     },
     async complete(_ws, kind, query) {
       const q = query.trim();
@@ -465,15 +525,15 @@ export function mockBackend(): Backend {
       if (mode === "auto" && f.origin) {
         if (f.origin.window !== target.handle) return confirm("targetChanged");
         const plan = planSend(f.origin, text);
-        if (plan === "unchanged") return { kind: "unchanged" };
+        if (plan === "unchanged" && !f.attachments.length) return { kind: "unchanged" };
         if (plan === null) return confirm("edited");
         if (!w.__mockCaller) return confirm("unreadable");
         if (!sameInput(snapshot(w.__mockCaller), f.origin)) return confirm("inputChanged");
-        paste = plan;
+        paste = plan === "unchanged" ? "" : plan;
       }
-      w.__mockSent.push({ text: paste, keep, selectAll: mode === "replaceAll" });
+      w.__mockSent.push({ text: paste, keep, selectAll: mode === "replaceAll", ...(f.attachments.length ? { images: f.attachments.length } : {}) });
       const fragment = update(id, { status: keep ? f.status : "archived", lastSentAt: Date.now(), lastSentTo: target.displayName, origin: null });
-      return { kind: "sent", fragment };
+      return { kind: "sent", fragment, images: f.attachments.length, imageNote: null };
     },
     async importCaller(workspaceId, reuseId) {
       if (!lastInput) throw new Error("呼び出し元の入力がありません");
