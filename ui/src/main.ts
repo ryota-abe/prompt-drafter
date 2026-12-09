@@ -267,9 +267,21 @@ async function duplicateCurrent(id = ui.currentId) {
   await selectFragment(f.id);
 }
 
+/** 送信中（キーリピートや連打で二重に貼らないため） */
+let sending = false;
+
 async function send(keep: boolean, id = ui.currentId, mode: SendMode = "auto") {
   ui.sendMenuOpen = false;
-  if (!id) return;
+  if (!id || sending) return;
+  sending = true;
+  try {
+    await sendNow(keep, id, mode);
+  } finally {
+    sending = false;
+  }
+}
+
+async function sendNow(keep: boolean, id: string, mode: SendMode) {
   await flushSave();
   const f = ui.fragments.find((x) => x.id === id);
   if (!f) return;
@@ -284,11 +296,20 @@ async function send(keep: boolean, id = ui.currentId, mode: SendMode = "auto") {
     toast("呼び出し元の入力と同じなので送りませんでした");
     return;
   }
+  if (r.kind === "notPasted") {
+    toast(`${dest} に貼り付けられませんでした。送る文はクリップボードに入っています`, "error");
+    return;
+  }
   if (r.kind === "confirm") {
     openSendConfirm(id, keep, r.reason, r.canReplace);
     return;
   }
   upsert(r.fragment);
+  if (r.kind === "mismatch") {
+    render();
+    toast(`${dest} の入力欄が送った文と違うようです。確かめてください（断片は残しています）`, "error");
+    return;
+  }
   if (r.kind === "copied") {
     render();
     toast("クリップボードにコピーしました");
@@ -310,6 +331,7 @@ const CONFIRM_MESSAGES: Record<ConfirmReason, string> = {
   inputChanged: "呼び出し元の入力が、取り込んだときから変わっています。置き換えると、呼び出し元で打った分も消えます。",
   unreadable: "呼び出し元の入力欄を確かめられませんでした。置き換えると、入力欄の中身はすべて消えます。",
   targetChanged: "送信先が、取り込んだときのウィンドウと違います。",
+  selectFailed: "呼び出し元の入力欄の中身を選択できなかったので、送りませんでした。",
 };
 
 let pendingConfirm: { id: string; keep: boolean } | null = null;
@@ -763,9 +785,11 @@ function switcherKey(e: KeyboardEvent) {
     switcher.filter = switchFilters[(i + (e.shiftKey ? switchFilters.length - 1 : 1)) % switchFilters.length];
     switcher.selected = 0;
   } else if (k === "Enter" && e.ctrlKey) {
-    const it = switcher.items[switcher.selected];
-    closeSwitcher(false);
-    if (it?.fragment) send(e.shiftKey, it.fragment.id);
+    if (!e.repeat) {
+      const it = switcher.items[switcher.selected];
+      closeSwitcher(false);
+      if (it?.fragment) send(e.shiftKey, it.fragment.id);
+    }
   } else if (k === "Enter") openSwitchItem();
   else if ((k === "n" || k === "N") && e.ctrlKey) {
     closeSwitcher(false);
@@ -1030,7 +1054,8 @@ function onKey(e: KeyboardEvent) {
   };
   if (ctrl && e.key === "Enter") {
     handled();
-    send(e.shiftKey);
+    // 押し続けたときのキーリピートでは送らない
+    if (!e.repeat) send(e.shiftKey);
   } else if (ctrl && key === "p") {
     handled();
     openSwitcher();

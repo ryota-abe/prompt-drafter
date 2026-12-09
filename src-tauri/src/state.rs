@@ -1,7 +1,7 @@
 //! アプリ全体の状態（保存先、索引、送信先のウィンドウ）。
 
 use anyhow::{anyhow, bail, Result};
-use drafter_core::caller::{plan_send, InputSnapshot, Origin, SendPlan};
+use drafter_core::caller::{check_paste, plan_send, InputSnapshot, Origin, PasteCheck, SendPlan};
 use drafter_core::git::RepoCache;
 use drafter_core::skills::{default_skill_dirs, scan_skill_dir, Skill};
 use drafter_core::store::{Fragment, Store};
@@ -9,7 +9,7 @@ use drafter_core::title::title_from_body;
 use drafter_core::token::{render_for_send, RenderMode};
 use drafter_core::workspace::{detect_workspace, RepoSpec, Workspace};
 use drafter_core::RepoIndex;
-use drafter_os::{CallerInput, Platform, TargetWindow};
+use drafter_os::{CallerInput, Platform, Shortcut, TargetWindow};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
@@ -104,12 +104,19 @@ pub enum ConfirmReason {
     Unreadable,
     /// 送信先のウィンドウが取り込み元と違う
     TargetChanged,
+    /// 全体を置き換えるつもりで Ctrl+A を送ったが、入力欄の中身が選ばれなかった
+    SelectFailed,
 }
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum SendOutcome {
     Sent { fragment: FragmentView },
+    /// 貼り付けたが、呼び出し元の入力欄が思った中身になっていない（二重に入った、足された、など）。
+    /// 送信は記録するが、アーカイブはしない
+    Mismatch { fragment: FragmentView },
+    /// 貼り付けても呼び出し元の入力欄が変わらなかった。送信は記録しない（送る文はクリップボードにある）
+    NotPasted,
     Copied { fragment: FragmentView },
     /// 取り込んだまま何も変えていないので送らなかった
     Unchanged,
@@ -125,6 +132,21 @@ pub enum SendOutcome {
 pub trait SendUi {
     fn hide(&self);
     fn show(&self);
+}
+
+/// 貼り付けの結果。
+enum PasteResult {
+    /// 貼らずに確かめる
+    Confirm(ConfirmReason),
+    /// 貼った。入力欄を読めたときは、思った中身になったか
+    Pasted(Option<PasteCheck>),
+}
+
+/// 呼び出し元のアプリが入力を処理するのを待つ（テストでは待たない）。
+fn wait(ms: u64) {
+    if cfg!(windows) {
+        std::thread::sleep(Duration::from_millis(ms));
+    }
 }
 
 fn snapshot(i: &CallerInput) -> InputSnapshot {
@@ -145,6 +167,8 @@ pub struct App {
     target: Mutex<Option<TargetWindow>>,
     /// 最後にホットキーで呼び出したときの呼び出し元の入力欄
     caller_input: Mutex<Option<(TargetWindow, InputSnapshot)>>,
+    /// 送信中（二重に送らないため）
+    sending: Mutex<()>,
     pub platform: Box<dyn Platform>,
 }
 
@@ -160,6 +184,7 @@ impl App {
             local_skills: RwLock::default(),
             target: Mutex::default(),
             caller_input: Mutex::default(),
+            sending: Mutex::default(),
             platform,
         };
         app.reload_local_skills();
@@ -293,6 +318,8 @@ impl App {
 
     /// 呼び出し元に送る。取り込んだ断片は、呼び出し元の入力欄がそのままなら差分だけを貼る。
     pub fn send(&self, id: &str, keep: bool, mode: SendMode, ui: &dyn SendUi) -> Result<SendOutcome> {
+        // キーリピートや連打で二重に貼らない
+        let Ok(_sending) = self.sending.try_lock() else { bail!("送信中です") };
         let fragment = self.store().get_fragment(id)?;
         let text = render_for_send(&fragment.body, &RenderMode::Labels);
         if mode == SendMode::Copy {
@@ -334,18 +361,9 @@ impl App {
 
         // 自分のウィンドウを隠してから、呼び出し元にフォーカスを戻して貼り付ける
         ui.hide();
-        let result = (|| -> Result<Option<ConfirmReason>> {
-            if let Some(expect) = &expect {
-                if let Some(reason) = self.check_caller_input(&target, expect)? {
-                    return Ok(Some(reason));
-                }
-            }
-            self.platform.paste_into(&target, &paste, select_all)?;
-            Ok(None)
-        })();
-        match result {
-            Ok(None) => {}
-            Ok(Some(reason)) => {
+        let check = match self.paste_to_caller(&target, &paste, select_all, expect.as_ref()) {
+            Ok(PasteResult::Pasted(check)) => check,
+            Ok(PasteResult::Confirm(reason)) => {
                 ui.show();
                 return confirm(reason);
             }
@@ -353,27 +371,109 @@ impl App {
                 ui.show();
                 return Err(e);
             }
+        };
+        match check {
+            None | Some(PasteCheck::Ok) => {
+                let f = self.store().record_send(id, &target.display_name(), &text, !keep)?;
+                Ok(SendOutcome::Sent { fragment: self.view(f) })
+            }
+            Some(PasteCheck::Mismatch) => {
+                ui.show();
+                let f = self.store().record_send(id, &target.display_name(), &text, false)?;
+                Ok(SendOutcome::Mismatch { fragment: self.view(f) })
+            }
+            Some(PasteCheck::NotPasted) => {
+                ui.show();
+                Ok(SendOutcome::NotPasted)
+            }
         }
-        let f = self.store().record_send(id, &target.display_name(), &text, !keep)?;
-        Ok(SendOutcome::Sent { fragment: self.view(f) })
     }
 
-    /// 貼り付ける直前に呼び出し元の入力欄を読み直し、取り込んだときと同じか確かめる。
-    /// フォーカスが戻りきっていないこともあるので、少し待って何度か読む。
-    fn check_caller_input(&self, target: &TargetWindow, expect: &InputSnapshot) -> Result<Option<ConfirmReason>> {
+    /// 呼び出し元にフォーカスを戻して貼り付ける。
+    ///
+    /// ターミナル以外では、貼る前に入力欄を読み（フォーカスが入力欄に戻るのを待つことにもなる）、
+    /// 貼ったあとに読み直して思った中身になったか確かめる。入力欄を読めないアプリでは確かめずに貼る。
+    /// - `expect`：取り込んだときの入力欄。貼る前の入力欄がこれと違えば貼らない。
+    /// - `select_all`：Ctrl+A で入力欄の中身が選ばれたのを確かめてから貼る。
+    fn paste_to_caller(
+        &self,
+        target: &TargetWindow,
+        paste: &str,
+        select_all: bool,
+        expect: Option<&InputSnapshot>,
+    ) -> Result<PasteResult> {
+        // クリップボードは早めに入れておく（クリップボード履歴などが読みに来るのと、貼り付けが取り合わないよう）。
+        // 取り込んだ断片は、確認を出すときにクリップボードを変えないよう、確かめてから入れる
+        if expect.is_none() {
+            self.platform.copy_text(paste)?;
+        }
         self.platform.focus_window(target)?;
-        let mut reason = ConfirmReason::Unreadable;
-        for _ in 0..3 {
-            if cfg!(windows) {
-                std::thread::sleep(Duration::from_millis(60));
+        wait(60);
+        let readable = !target.is_terminal();
+        let mut field = None;
+        if let Some(expect) = expect {
+            // 貼る直前に読み直し、取り込んだときと同じか確かめる。フォーカスが戻りきっていないこともある
+            let (now, same) = self.poll_caller(target, 4, |now| now == expect);
+            if !same {
+                let reason = if now.is_some() { ConfirmReason::InputChanged } else { ConfirmReason::Unreadable };
+                return Ok(PasteResult::Confirm(reason));
             }
-            match self.platform.caller_input(target) {
-                Some(now) if &snapshot(&now) == expect => return Ok(None),
-                Some(_) => reason = ConfirmReason::InputChanged,
-                None => {}
+            field = now;
+            self.platform.copy_text(paste)?;
+            wait(60);
+        }
+        if field.is_none() && readable {
+            field = self.poll_caller(target, 4, |_| true).0;
+        }
+        if select_all {
+            // 入力欄を読めるなら、中身が選ばれたのを確かめる。だめなら 1 度だけ送り直す
+            let whole = |now: &InputSnapshot| now.before.is_empty() && now.after.is_empty();
+            let mut selected = field.is_none();
+            for _ in 0..2 {
+                self.platform.send_shortcut(Shortcut::SelectAll)?;
+                if field.is_none() {
+                    break;
+                }
+                let (now, ok) = self.poll_caller(target, 4, whole);
+                if ok {
+                    field = now;
+                    selected = true;
+                    break;
+                }
+            }
+            if !selected {
+                return Ok(PasteResult::Confirm(ConfirmReason::SelectFailed));
+            }
+            // エディタが選択範囲を取り込むのを待つ
+            wait(30);
+        }
+        self.platform.send_shortcut(Shortcut::Paste)?;
+        let Some(before) = field else { return Ok(PasteResult::Pasted(None)) };
+        let (now, _) = self.poll_caller(target, 8, |now| check_paste(&before, paste, now) == PasteCheck::Ok);
+        Ok(PasteResult::Pasted(now.map(|now| check_paste(&before, paste, &now))))
+    }
+
+    /// 呼び出し元の入力欄を `ok` になるまで、`tries` 回まで 50ms おきに読む。
+    /// 最後に読めた中身と、`ok` になったかを返す。
+    fn poll_caller(
+        &self,
+        target: &TargetWindow,
+        tries: usize,
+        ok: impl Fn(&InputSnapshot) -> bool,
+    ) -> (Option<InputSnapshot>, bool) {
+        let mut last = None;
+        for i in 0..tries {
+            if i > 0 {
+                wait(50);
+            }
+            if let Some(now) = self.platform.caller_input(target).map(|i| snapshot(&i)) {
+                if ok(&now) {
+                    return (Some(now), true);
+                }
+                last = Some(now);
             }
         }
-        Ok(Some(reason))
+        (last, false)
     }
 
     // ---- スキル -------------------------------------------------------------
@@ -608,9 +708,10 @@ mod tests {
         // 送信：呼び出し元に貼り付けて記録し、アーカイブする
         app.set_target(target.clone());
         let text = render_for_send(&f.body, &RenderMode::Labels);
-        let t = app.target().unwrap();
-        app.platform.paste_into(&t, &text, false).unwrap();
-        let sent = app.store().record_send(&f.id, &t.display_name(), &text, true).unwrap();
+        let out = app.send(&f.id, false, SendMode::Auto, &NoUi).unwrap();
+        let SendOutcome::Sent { fragment } = out else { panic!("{out:?}") };
+        let sent = fragment.fragment;
+        assert_eq!(app.store().list_sends(None, 1).unwrap()[0].text, text);
         assert_eq!(sent.status, Status::Archived);
         assert_eq!(sent.last_sent_to.as_deref(), Some("Cursor"));
 
@@ -771,6 +872,62 @@ mod tests {
         let out = fx.app.send(&id, false, SendMode::Auto, &NoUi).unwrap();
         assert!(matches!(out, SendOutcome::Confirm { reason: ConfirmReason::Edited, can_replace: false }), "{out:?}");
         assert!(fx.app.send(&id, false, SendMode::ReplaceAll, &NoUi).is_err());
+        assert!(fx.pasted().is_empty());
+    }
+
+    /// 置き換え：Ctrl+A が効かなければ 1 度送り直し、それでもだめなら貼らずに確かめる。
+    #[test]
+    fn replace_all_checks_that_the_field_was_selected() {
+        let fx = Fixture::new("msedge");
+        let f = fx.app.store().create_fragment(&fx.ws, "new text").unwrap();
+        *fx.dummy().input.lock().unwrap() = Some(input("old", "", " text"));
+        fx.dummy().dropped.lock().unwrap().push(Shortcut::SelectAll);
+        let out = fx.app.send(&f.id, false, SendMode::ReplaceAll, &NoUi).unwrap();
+        assert!(matches!(out, SendOutcome::Confirm { reason: ConfirmReason::SelectFailed, can_replace: true }), "{out:?}");
+        assert!(fx.pasted().is_empty(), "選ばれていないのに貼ると、後ろに足されてしまう");
+
+        fx.dummy().dropped.lock().unwrap().clear();
+        let out = fx.app.send(&f.id, false, SendMode::ReplaceAll, &NoUi).unwrap();
+        assert!(matches!(out, SendOutcome::Sent { .. }), "{out:?}");
+        assert_eq!(fx.pasted(), vec![Pasted { target: fx.target.clone(), text: "new text".into(), select_all: true }]);
+        assert_eq!(fx.dummy().input.lock().unwrap().clone(), Some(input("new text", "", "")));
+    }
+
+    /// 貼ったあとに入力欄を読み直し、入っていなければ送信を記録せず、二重に入ったらアーカイブしない。
+    #[test]
+    fn checks_the_field_after_paste() {
+        let fx = Fixture::new("msedge");
+        let f = fx.app.store().create_fragment(&fx.ws, "hello").unwrap();
+        *fx.dummy().input.lock().unwrap() = Some(input("abc", "", ""));
+
+        fx.dummy().dropped.lock().unwrap().push(Shortcut::Paste);
+        let out = fx.app.send(&f.id, false, SendMode::Auto, &NoUi).unwrap();
+        assert!(matches!(out, SendOutcome::NotPasted), "{out:?}");
+        assert!(fx.app.store().list_sends(None, 1).unwrap().is_empty());
+        assert_eq!(fx.app.store().get_fragment(&f.id).unwrap().status, Status::Active);
+        // 送る文はクリップボードに残っている
+        assert_eq!(fx.dummy().copied.lock().unwrap().last().map(String::as_str), Some("hello"));
+
+        fx.dummy().dropped.lock().unwrap().clear();
+        *fx.dummy().paste_twice.lock().unwrap() = true;
+        let out = fx.app.send(&f.id, false, SendMode::Auto, &NoUi).unwrap();
+        let SendOutcome::Mismatch { fragment } = out else { panic!("{out:?}") };
+        assert_eq!(fragment.fragment.status, Status::Active, "確かめられるようにアーカイブしない");
+        assert_eq!(fx.app.store().list_sends(None, 1).unwrap()[0].text, "hello");
+
+        *fx.dummy().paste_twice.lock().unwrap() = false;
+        let out = fx.app.send(&f.id, false, SendMode::Auto, &NoUi).unwrap();
+        let SendOutcome::Sent { fragment } = out else { panic!("{out:?}") };
+        assert_eq!(fragment.fragment.status, Status::Archived);
+    }
+
+    /// 送信中にもう一度送っても貼らない。
+    #[test]
+    fn does_not_send_twice_at_once() {
+        let fx = Fixture::new("msedge");
+        let f = fx.app.store().create_fragment(&fx.ws, "hello").unwrap();
+        let _sending = fx.app.sending.lock().unwrap();
+        assert!(fx.app.send(&f.id, false, SendMode::Auto, &NoUi).is_err());
         assert!(fx.pasted().is_empty());
     }
 }

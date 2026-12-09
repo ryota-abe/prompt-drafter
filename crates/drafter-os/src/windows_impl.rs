@@ -1,6 +1,6 @@
 //! Windows の実装。
 
-use crate::{CallerAnchor, CallerContext, CallerInput, Platform, Rect, TargetWindow};
+use crate::{CallerAnchor, CallerContext, CallerInput, Platform, Rect, Shortcut, TargetWindow};
 use anyhow::{anyhow, bail, Result};
 use std::time::Duration;
 use windows::core::PWSTR;
@@ -164,32 +164,31 @@ impl Platform for WindowsPlatform {
         }
     }
 
-    fn paste_into(&self, target: &TargetWindow, text: &str, select_all: bool) -> Result<()> {
-        set_clipboard_text(text)?;
-        let h = hwnd(target.handle);
-        focus(h)?;
-        std::thread::sleep(Duration::from_millis(60));
-        // Ctrl+Shift+Enter などで押されたままの修飾キーを離してから（Ctrl+A して）Ctrl+V
-        let mut inputs = vec![
+    fn focus_window(&self, target: &TargetWindow) -> Result<()> {
+        focus(hwnd(target.handle))
+    }
+
+    fn send_shortcut(&self, shortcut: Shortcut) -> Result<()> {
+        let vk = match shortcut {
+            Shortcut::SelectAll => VK_A,
+            Shortcut::Paste => VK_V,
+        };
+        // Ctrl+Shift+Enter などで押されたままの修飾キーを離してから送る
+        let inputs = [
             key(VK_SHIFT, true),
             key(VK_MENU, true),
             key(VK_LWIN, true),
             key(VK_RWIN, true),
             key(VK_CONTROL, false),
+            key(vk, false),
+            key(vk, true),
+            key(VK_CONTROL, true),
         ];
-        if select_all {
-            inputs.extend([key(VK_A, false), key(VK_A, true)]);
-        }
-        inputs.extend([key(VK_V, false), key(VK_V, true), key(VK_CONTROL, true)]);
         let sent = unsafe { SendInput(&inputs, std::mem::size_of::<INPUT>() as i32) };
         if sent as usize != inputs.len() {
             bail!("キー入力を送れませんでした");
         }
         Ok(())
-    }
-
-    fn focus_window(&self, target: &TargetWindow) -> Result<()> {
-        focus(hwnd(target.handle))
     }
 
     fn copy_text(&self, text: &str) -> Result<()> {

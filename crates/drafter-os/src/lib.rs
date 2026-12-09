@@ -80,15 +80,14 @@ pub trait Platform: Send + Sync {
     /// 現在の前面ウィンドウ。
     fn foreground_window(&self) -> Option<TargetWindow>;
 
-    /// `text` をクリップボードに入れ、`target` にフォーカスを戻して Ctrl+V を送る。
-    /// `select_all` なら Ctrl+V の前に Ctrl+A を送る（入力欄を丸ごと置き換える）。
+    /// `target` を前面に出してフォーカスを戻す。
     /// 呼び出し側はこの前に自分のウィンドウを隠しておくこと。
-    fn paste_into(&self, target: &TargetWindow, text: &str, select_all: bool) -> Result<()>;
+    fn focus_window(&self, target: &TargetWindow) -> Result<()>;
 
-    /// `target` にフォーカスを戻すだけ（貼り付ける前に入力欄を読み直すため）。
-    fn focus_window(&self, _target: &TargetWindow) -> Result<()> {
-        Ok(())
-    }
+    /// 前面のウィンドウにショートカットキーを送る（押されたままの修飾キーは先に離す）。
+    /// 1 回に 1 つだけ送る。`Ctrl+A` と `Ctrl+V` を続けて送ると、エディタが選択範囲を
+    /// 取り込む前に貼り付けが届き、置き換えのつもりが足されることがあるため。
+    fn send_shortcut(&self, shortcut: Shortcut) -> Result<()>;
 
     /// `text` をクリップボードに入れるだけ。
     fn copy_text(&self, text: &str) -> Result<()>;
@@ -116,6 +115,15 @@ pub trait Platform: Send + Sync {
     }
 }
 
+/// 呼び出し元に送るショートカットキー。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Shortcut {
+    /// `Ctrl+A`
+    SelectAll,
+    /// `Ctrl+V`
+    Paste,
+}
+
 /// 貼り付けた内容（[`DummyPlatform`] が記録する）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Pasted {
@@ -125,6 +133,7 @@ pub struct Pasted {
 }
 
 /// 何もしない実装。貼り付けた内容を記録するので、テストで送信の流れを確かめられる。
+/// 入力欄（`input`）があれば、`Ctrl+A`・`Ctrl+V` をその中身に反映する。
 #[derive(Default)]
 pub struct DummyPlatform {
     pub foreground: Mutex<Option<TargetWindow>>,
@@ -133,6 +142,12 @@ pub struct DummyPlatform {
     pub history: Mutex<Vec<String>>,
     /// 呼び出し元の入力欄の中身（`caller_input` が返す）
     pub input: Mutex<Option<CallerInput>>,
+    /// 届かなかったことにするショートカットキー（送っても何も起きない）
+    pub dropped: Mutex<Vec<Shortcut>>,
+    /// 貼り付けを二重に反映する（二重に入った場合を試す）
+    pub paste_twice: Mutex<bool>,
+    clipboard: Mutex<String>,
+    selected_all: Mutex<bool>,
 }
 
 impl DummyPlatform {
@@ -148,13 +163,41 @@ impl Platform for DummyPlatform {
         self.foreground.lock().unwrap().clone()
     }
 
-    fn paste_into(&self, target: &TargetWindow, text: &str, select_all: bool) -> Result<()> {
-        self.pasted.lock().unwrap().push(Pasted { target: target.clone(), text: text.to_string(), select_all });
+    fn focus_window(&self, target: &TargetWindow) -> Result<()> {
+        *self.foreground.lock().unwrap() = Some(target.clone());
+        Ok(())
+    }
+
+    fn send_shortcut(&self, shortcut: Shortcut) -> Result<()> {
+        if self.dropped.lock().unwrap().contains(&shortcut) {
+            return Ok(());
+        }
+        let mut input = self.input.lock().unwrap();
+        match shortcut {
+            Shortcut::SelectAll => {
+                if let Some(i) = input.as_mut() {
+                    *i = CallerInput { before: String::new(), selected: format!("{}{}{}", i.before, i.selected, i.after), after: String::new() };
+                }
+                *self.selected_all.lock().unwrap() = true;
+            }
+            Shortcut::Paste => {
+                let text = self.clipboard.lock().unwrap().clone();
+                let times = if *self.paste_twice.lock().unwrap() { 2 } else { 1 };
+                if let Some(i) = input.as_mut() {
+                    i.before.push_str(&text.repeat(times));
+                    i.selected.clear();
+                }
+                let target = self.foreground.lock().unwrap().clone().expect("貼り付け先がない");
+                let select_all = std::mem::take(&mut *self.selected_all.lock().unwrap());
+                self.pasted.lock().unwrap().push(Pasted { target, text, select_all });
+            }
+        }
         Ok(())
     }
 
     fn copy_text(&self, text: &str) -> Result<()> {
         self.copied.lock().unwrap().push(text.to_string());
+        *self.clipboard.lock().unwrap() = text.to_string();
         Ok(())
     }
 
@@ -172,11 +215,11 @@ impl<P: Platform + ?Sized> Platform for Arc<P> {
     fn foreground_window(&self) -> Option<TargetWindow> {
         (**self).foreground_window()
     }
-    fn paste_into(&self, target: &TargetWindow, text: &str, select_all: bool) -> Result<()> {
-        (**self).paste_into(target, text, select_all)
-    }
     fn focus_window(&self, target: &TargetWindow) -> Result<()> {
         (**self).focus_window(target)
+    }
+    fn send_shortcut(&self, shortcut: Shortcut) -> Result<()> {
+        (**self).send_shortcut(shortcut)
     }
     fn copy_text(&self, text: &str) -> Result<()> {
         (**self).copy_text(text)
@@ -220,8 +263,17 @@ mod tests {
         let t = TargetWindow { handle: 1, title: "x - Cursor".into(), app: "Cursor".into() };
         let p = DummyPlatform::with_foreground(t.clone());
         assert_eq!(p.foreground_window(), Some(t.clone()));
-        p.paste_into(&t, "hello", false).unwrap();
-        assert_eq!(p.pasted.lock().unwrap()[0].text, "hello");
+        p.copy_text("hello").unwrap();
+        p.focus_window(&t).unwrap();
+        p.send_shortcut(Shortcut::Paste).unwrap();
+        assert_eq!(p.pasted.lock().unwrap()[0], Pasted { target: t.clone(), text: "hello".into(), select_all: false });
+        // 入力欄があれば中身に反映する
+        *p.input.lock().unwrap() = Some(CallerInput { before: "a".into(), selected: String::new(), after: "b".into() });
+        p.send_shortcut(Shortcut::SelectAll).unwrap();
+        p.send_shortcut(Shortcut::Paste).unwrap();
+        let i = p.caller_input(&t).unwrap();
+        assert_eq!((i.before.as_str(), i.selected.as_str(), i.after.as_str()), ("hello", "", ""));
+        assert!(p.pasted.lock().unwrap()[1].select_all);
         assert_eq!(t.display_name(), "Cursor");
         assert_eq!(TargetWindow { app: "WindowsTerminal".into(), ..t }.display_name(), "ターミナル");
     }
