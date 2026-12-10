@@ -78,6 +78,8 @@ jobs:
             target/release/bundle/msi/*.msi
       # main への push のときだけ、ビルドしたものを GitHub Releases に置く。
       # Actions の成果物はダウンロードに GitHub へのログインが要るが、公開リポジトリのリリースは誰でも取れる。
+      # 動いているアプリは最新のリリースから自分を更新する（docs/update.md）。ファイル名の末尾
+      # （_x64-setup.exe、.msi、prompt-drafter-portable-*.zip）と ZIP の中の prompt-drafter.exe で見分けるので変えない。
       - name: リリースに置く
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         shell: pwsh

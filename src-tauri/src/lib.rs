@@ -1,6 +1,7 @@
 //! Tauri のアプリ本体：コマンド、ホットキー、トレイ、リポジトリの定期取得。
 
 mod state;
+mod update;
 
 use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine;
@@ -282,6 +283,26 @@ fn repo_status(app: State<'_, App>) -> Vec<RepoStatus> {
     app.status_list()
 }
 
+// ---- 更新（docs/update.md） -----------------------------------------------------
+
+/// 最後に確かめた更新の状態（確かめには行かない）
+#[tauri::command]
+fn update_status(updater: State<'_, update::Updater>) -> update::UpdateStatus {
+    updater.status()
+}
+
+/// 今すぐ GitHub Releases の最新を確かめる
+#[tauri::command]
+async fn check_update(handle: AppHandle) -> CmdResult<update::UpdateStatus> {
+    tauri::async_runtime::spawn_blocking(move || update::check(&handle)).await.map_err(err)?.map_err(err)
+}
+
+/// 見つけた新しいバージョンを入れて起動し直す（うまくいけば戻らずに終了する）
+#[tauri::command]
+async fn install_update(handle: AppHandle) -> CmdResult<()> {
+    tauri::async_runtime::spawn_blocking(move || update::install(&handle)).await.map_err(err)?.map_err(err)
+}
+
 // ---- 呼び出し ---------------------------------------------------------------
 
 /// 呼び出す。前面のウィンドウを送信先として覚え、
@@ -419,12 +440,14 @@ fn is_own_window(_window: &tauri::WebviewWindow, _handle: u64) -> bool {
 fn setup_tray(app: &tauri::App) -> tauri::Result<()> {
     let open = MenuItem::with_id(app, "open", "開く", true, None::<&str>)?;
     let refresh = MenuItem::with_id(app, "refresh", "リポジトリを今すぐ取得", true, None::<&str>)?;
+    let check_update = MenuItem::with_id(app, "update", update::tray_text(None), true, None::<&str>)?;
+    app.state::<update::Updater>().set_tray_item(check_update.clone());
     let quit = MenuItem::with_id(app, "quit", "終了", true, None::<&str>)?;
     // どのビルドを使っているか分かるよう、exe と同じバージョンを出す（押せない項目）
     let version = format!("バージョン {}", app.package_info().version);
     let about = MenuItem::with_id(app, "version", &version, false, None::<&str>)?;
     let separator = PredefinedMenuItem::separator(app)?;
-    let menu = Menu::with_items(app, &[&open, &refresh, &separator, &about, &quit])?;
+    let menu = Menu::with_items(app, &[&open, &refresh, &separator, &about, &check_update, &quit])?;
     let mut tray = TrayIconBuilder::with_id("main")
         .tooltip(format!("プロンプト下書き {}", app.package_info().version))
         .menu(&menu)
@@ -435,6 +458,7 @@ fn setup_tray(app: &tauri::App) -> tauri::Result<()> {
                 let repos = app.state::<App>().all_repos();
                 state::spawn_sync(app.clone(), repos);
             }
+            "update" => update::on_tray_click(app),
             "quit" => app.exit(0),
             _ => {}
         })
@@ -505,9 +529,8 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .setup(|app| {
-            let portable = std::env::current_exe()
-                .ok()
-                .and_then(|exe| exe.parent().and_then(portable_data_dir));
+            let exe = std::env::current_exe().ok();
+            let portable = exe.as_deref().and_then(|exe| exe.parent().and_then(portable_data_dir));
             let data_dir = match &portable {
                 Some(dir) => dir.clone(),
                 None => app.path().app_data_dir()?,
@@ -516,8 +539,10 @@ pub fn run() {
             let state = App::open(&data_dir, drafter_os::default_platform())?;
             app.manage(state);
             app.manage(Mutex::new(PopoverSize::default()));
+            app.manage(update::Updater::new(app.package_info().version.to_string(), exe, portable.is_some()));
             setup_tray(app)?;
             register_hotkey(app);
+            update::start(app.handle());
 
             // 既存のクローンから索引を作り、そのあと定期的に取得する
             let handle = app.handle().clone();
@@ -573,6 +598,9 @@ pub fn run() {
             repo_status,
             get_ui_setting,
             set_ui_setting,
+            update_status,
+            check_update,
+            install_update,
         ])
         .run(tauri::generate_context!())
         .expect("アプリを起動できませんでした");

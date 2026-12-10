@@ -25,3 +25,7 @@ tauri-plugin-global-shortcut = "2"
 
 [dev-dependencies]
 tempfile = "3"
+
+[target."cfg(windows)".dependencies]
+# 更新の確認とダウンロード（Windows だけ。TLS は OS の schannel、プロキシは OS の設定を使う）
+reqwest = { version = "0.13", default-features = false, features = ["blocking", "native-tls", "system-proxy"] }
