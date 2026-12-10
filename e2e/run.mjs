@@ -19,14 +19,14 @@ function loadPlaywright() {
 }
 const { chromium } = loadPlaywright();
 
-const server = await createServer({ configFile: "vite.config.ts", server: { port: 1421, strictPort: false } });
+const server = await createServer({ configFile: "vite.config.mts", server: { port: 1421, strictPort: false } });
 await server.listen();
 const url = server.resolvedUrls.local[0];
 const browser = await chromium.launch();
 let failed = 0;
 
 async function test(name, fn) {
-  const page = await browser.newPage({ viewport: { width: 640, height: 420 } });
+  const page = await browser.newPage({ viewport: { width: 1000, height: 420 } });
   const errors = [];
   page.on("pageerror", (e) => errors.push(String(e)));
   try {
@@ -46,7 +46,10 @@ async function test(name, fn) {
 
 const selectedTitle = (page) => page.textContent("#nav .row.selected .row-title");
 const copied = (page) => page.evaluate(() => window.__mockCopied);
-const archiveCount = async (page) => Number((await page.textContent(".nav-filter")).match(/\d+/)[0]);
+const archiveCount = async (page) => Number(await page.textContent(".status-tab[data-status=archived] .count"));
+const shownStatus = (page) => page.getAttribute(".status-tab[aria-pressed=true]", "data-status");
+const rows = (page) => page.locator("#nav .row").count();
+const showArchived = (page) => page.click(".status-tab[data-status=archived]");
 
 await test("Ctrl+Enter で本文をコピーする。アーカイブはしない", async (page) => {
   assert.equal(await selectedTitle(page), "認証のトークン更新を修正");
@@ -85,13 +88,14 @@ await test("ヘッダーのボタンでアーカイブして次の断片を開�
   assert.notEqual(await selectedTitle(page), title);
   assert.equal(await archiveCount(page), 5);
   // アーカイブの一覧から開くと、作業中に戻すボタンとお知らせを出す
-  await page.click(".nav-filter");
+  await showArchived(page);
   await page.locator("#nav .row", { hasText: title }).locator(".row-main").click();
   assert.equal(await page.isVisible("#banner"), true);
   assert.equal(await page.getAttribute("#archive-button", "aria-label"), "作業中に戻す");
   await page.click("#banner button:has-text('作業中に戻す')");
   await page.waitForSelector("#banner", { state: "hidden" });
-  assert.ok((await page.textContent(".nav-filter")).startsWith("アーカイブ 4"));
+  assert.equal(await archiveCount(page), 4);
+  assert.equal(await shownStatus(page), "active");
   assert.equal(await selectedTitle(page), title);
 });
 
@@ -115,13 +119,13 @@ await test("一覧の行のホバーアイコンでコピー・アーカイブ�
 });
 
 await test("アーカイブ一覧のホバーアイコンで作業中に戻す", async (page) => {
-  await page.click(".nav-filter");
+  await showArchived(page);
   const n = await page.evaluate(() => document.querySelectorAll("#nav .row").length);
   const row = page.locator("#nav .row").first();
   await row.hover();
   await row.locator(".row-action[title=作業中に戻す]").click();
   await page.waitForFunction((n) => document.querySelectorAll("#nav .row").length === n - 1, n);
-  assert.ok((await page.textContent(".nav-filter")).includes("作業中に戻る"));
+  assert.equal(await shownStatus(page), "archived");
 });
 
 await test("Ctrl+P で断片を検索して開く", async (page) => {
@@ -156,18 +160,28 @@ await test("Ctrl+P は既定で作業中とアーカイブを混ぜて探し、T
   await page.keyboard.press("Enter");
   await page.waitForSelector("#switcher", { state: "hidden" });
   assert.ok((await selectedTitle(page)).startsWith("使い終えたプロンプト"));
-  assert.ok((await page.textContent(".nav-filter")).includes("作業中に戻る"));
+  assert.equal(await shownStatus(page), "archived");
 });
 
-await test("Ctrl+P の一覧も2段で、短い断片の2段目は日時だけを出す", async (page) => {
+await test("Ctrl+P の一覧も一覧と同じく、本文の続きとタグと日時を出す", async (page) => {
   await page.click(".cm-content");
   await page.keyboard.press("Control+p");
   await page.waitForSelector("#switch-input:focus");
-  const long = page.locator(".switch-main.long").first();
-  assert.ok((await long.locator(".row-preview").textContent()).includes(" · "));
-  const meta = page.locator(".switch-main.short .row-preview").first();
-  assert.equal(await meta.locator("time").count(), 1);
-  assert.equal(await meta.textContent(), await meta.locator("time").textContent());
+  const long = page.locator(".switch-main.long", { hasText: "決済Webhookの再送設計" });
+  assert.equal(await long.locator(".row-preview").textContent(), "失敗時のバックオフと冪等性の扱いを整理して。");
+  assert.deepEqual(await long.locator(".row-meta .tag").allTextContents(), ["調査", "あとで"]);
+  // タイトルだけの断片は本文の続きを出さない
+  const short = page.locator(".switch-main.short").first();
+  assert.equal(await short.locator(".row-preview").count(), 0);
+  assert.equal(await short.locator(".row-meta time").count(), 1);
+});
+
+await test("Ctrl+P は #タグ でも探せる", async (page) => {
+  await page.click(".cm-content");
+  await page.keyboard.press("Control+p");
+  await page.waitForSelector("#switch-input:focus");
+  await page.keyboard.type("#定型");
+  assert.deepEqual(await page.locator(".switch-item .row-title").allTextContents(), ["いつもの締め：テストを追加し既存テストが通ることを確認してください。"]);
 });
 
 await test("Ctrl+P の一覧で Ctrl+Enter を押すと、開かずにコピーする", async (page) => {
@@ -196,28 +210,87 @@ await test("本文の1行目がタイトルになる", async (page) => {
   await page.waitForFunction(() => document.querySelector("#nav .row.selected .row-title")?.textContent === "新しいプロンプトの1行目");
   // 空行を飛ばした最初の行を太字で見せる
   assert.equal(await page.textContent(".cm-title-line"), "新しいプロンプトの1行目");
-  assert.ok((await page.textContent("#nav .row.selected .row-preview")).endsWith("· 2行目"));
+  assert.equal(await page.textContent("#nav .row.selected .row-preview"), "2行目");
 });
 
-await test("タイトルだけの短い断片も2段で、2段目は日時だけを出す", async (page) => {
+await test("タイトルだけの短い断片は、本文の続きを出さずタグと日時だけを出す", async (page) => {
   await page.click(".nav-head .icon-button");
   await page.keyboard.type("短いメモ");
   await page.waitForFunction(() => document.querySelector("#nav .row.selected .row-title")?.textContent === "短いメモ");
-  const meta = page.locator("#nav .row.selected .row-preview");
-  assert.equal(await meta.locator("time").count(), 1);
-  assert.equal(await meta.textContent(), await meta.locator("time").textContent());
+  assert.equal(await page.locator("#nav .row.selected .row-preview").count(), 0);
+  assert.equal(await page.locator("#nav .row.selected .row-meta time").count(), 1);
 });
 
-await test("ヘッダーの大部分を掴んでウィンドウを動かせる", async (page) => {
-  const ratio = await page.evaluate(() => {
-    const r = document.getElementById("header").getBoundingClientRect();
-    let hit = 0;
-    for (let x = 0; x < r.width; x++) {
-      if (document.elementFromPoint(x, r.top + r.height / 2)?.hasAttribute("data-tauri-drag-region")) hit++;
-    }
-    return hit / r.width;
-  });
-  assert.ok(ratio > 0.5, `ドラッグできる幅が ${Math.round(ratio * 100)}% しかない`);
+// ---- タグ ----
+
+const tagFilters = (page) =>
+  page.$$eval(".tag-filter", (els) => els.map((e) => `${e.firstChild.textContent} ${e.querySelector(".count").textContent}`));
+
+await test("タグで一覧を絞り、状態ごとの件数とタグごとの件数を出す", async (page) => {
+  assert.equal(await page.textContent(".status-tab[data-status=active] .count"), "5");
+  assert.equal(await archiveCount(page), 4);
+  assert.deepEqual(await tagFilters(page), ["すべて 5", "あとで 2", "調査 2", "定型 1", "タグなし 1"]);
+  await page.click(".tag-filter[data-tag=あとで]");
+  assert.equal(await rows(page), 2);
+  assert.deepEqual(await page.locator("#nav .row-title").allTextContents(), ["認証のトークン更新を修正", "決済Webhookの再送設計"]);
+  await page.click(".tag-filter:has-text('タグなし')");
+  assert.deepEqual(await page.locator("#nav .row-title").allTextContents(), ["terraform/main.tf の差分を説明して"]);
+  // もう一度押すと絞り込みをやめる
+  await page.click(".tag-filter:has-text('タグなし')");
+  assert.equal(await rows(page), 5);
+  // アーカイブの側ではアーカイブの件数で数える
+  await showArchived(page);
+  assert.deepEqual(await tagFilters(page), ["すべて 4", "タグなし 4"]);
+});
+
+await test("開いている断片にタグを付け外しする", async (page) => {
+  await page.click(".tag-add");
+  await page.waitForSelector("#tag-input:focus");
+  await page.keyboard.type("急ぎ");
+  await page.keyboard.press("Enter");
+  await page.waitForSelector("#tagbar .tag-edit:has-text('急ぎ')");
+  // 続けて足せる。読点で区切ってもよい
+  await page.keyboard.type("確認、あとで");
+  await page.keyboard.press("Enter");
+  await page.waitForFunction(() => [...document.querySelectorAll("#tagbar .tag-edit")].map((e) => e.firstChild.textContent).join(",") === "あとで,急ぎ,確認");
+  assert.deepEqual(await page.locator("#nav .row.selected .row-meta .tag").allTextContents(), ["あとで", "急ぎ", "確認"]);
+  assert.ok((await tagFilters(page)).includes("急ぎ 1"));
+  // Esc で入力を閉じてエディタに戻る
+  await page.keyboard.press("Escape");
+  await page.waitForSelector("#tag-input", { state: "detached" });
+  assert.equal(await page.evaluate(() => document.activeElement?.classList.contains("cm-content")), true);
+  await page.click("#tagbar .tag-remove[aria-label='タグ「急ぎ」を外す']");
+  await page.waitForSelector("#tagbar .tag-edit:has-text('急ぎ')", { state: "detached" });
+  assert.equal((await tagFilters(page)).some((t) => t.startsWith("急ぎ")), false);
+});
+
+await test("タグで絞っているときに作った断片には、そのタグを付ける", async (page) => {
+  await page.click(".tag-filter[data-tag=定型]");
+  await page.click(".nav-head .nav-new");
+  await page.keyboard.type("新しい定型文");
+  await page.waitForFunction(() => document.querySelector("#nav .row.selected .row-title")?.textContent === "新しい定型文");
+  assert.deepEqual(await page.locator("#tagbar .tag-edit").allTextContents(), ["定型×"]);
+  assert.equal(await rows(page), 2);
+});
+
+// ---- ほかのエディタでの書き換え ----
+
+await test("ほかのエディタでファイルを書き換えると、一覧と開いている本文に反映する", async (page) => {
+  const id = await page.getAttribute("#nav .row.selected", "data-id");
+  await page.evaluate((id) => window.__mockExternalEdit(id, "外で書き換えたタイトル\n外の本文"), id);
+  await page.waitForFunction(() => document.querySelector("#nav .row.selected .row-title")?.textContent === "外で書き換えたタイトル");
+  assert.equal(await page.textContent(".cm-content"), "外で書き換えたタイトル外の本文");
+  // 開いている断片が消えたら次の断片を開く
+  await page.evaluate((id) => window.__mockExternalEdit(id, null), id);
+  await page.waitForFunction((id) => document.querySelector("#nav .row.selected")?.getAttribute("data-id") !== id, id);
+  assert.equal(await page.locator(`#nav .row[data-id="${id}"]`).count(), 0);
+});
+
+await test("メニューから保存先のフォルダーを開く", async (page) => {
+  await page.click("#menu-button");
+  await page.click("#open-folder");
+  await page.waitForFunction(() => window.__mockOpenedFolder === 1);
+  assert.equal(await page.isVisible("#app-menu"), false);
 });
 
 await test("Ctrl+B で一覧を隠す", async (page) => {
@@ -259,21 +332,6 @@ await test("Alt+Z とヘッダーのボタンで折り返しをその場で切�
 });
 
 const editorFont = (page) => page.evaluate(() => getComputedStyle(document.querySelector("#editor .cm-scroller")).fontFamily);
-
-await test("ホットキーで呼び出すとエディタにフォーカスし、開いていた検索は閉じる", async (page) => {
-  await page.click(".cm-content");
-  await page.keyboard.press("Control+p");
-  await page.waitForSelector("#switch-input:focus");
-  await page.evaluate(() => window.__mockSummon());
-  await page.waitForSelector("#switcher", { state: "hidden" });
-  assert.equal(await page.evaluate(() => document.activeElement?.classList.contains("cm-content")), true);
-});
-
-await test("ホットキーを登録できなかったら知らせる", async (page) => {
-  await page.addInitScript(() => (window.__mockHotkeyProblem = "ホットキー Ctrl+Alt+Space を登録できませんでした"));
-  await page.reload();
-  await page.waitForSelector(".toast.error:has-text('登録できませんでした')");
-});
 
 async function openDisplay(page) {
   await page.click("#menu-button");
@@ -351,43 +409,9 @@ await test("表示設定でエディタの行の高さを変える", async (page
   await page.waitForFunction(() => getComputedStyle(document.querySelector("#editor .cm-scroller")).lineHeight === "22.4px", null, { timeout: 2000 });
 });
 
-await test("データを書き出し、別の PC で書いた断片を読み込む", async (page) => {
-  await page.click("#menu-button");
-  await page.click("#export-data");
-  await page.waitForSelector(".toast", { hasText: "書き出しました" });
-  const files = await page.evaluate(() => window.__mockFiles);
-  const [name] = Object.keys(files);
-  assert.match(name, /^prompt-memo-\d{8}\.json$/);
-  const data = JSON.parse(files[name]);
-  assert.equal(data.format, "prompt-memo-export");
-  assert.equal(data.version, 1);
-  assert.ok(data.fragments.some((f) => f.body.startsWith("決済Webhookの再送設計\n")));
-  // アーカイブした断片も書き出す
-  assert.ok(data.fragments.some((f) => f.status === "archived"));
-
-  // 別の PC で断片を1つ足したファイルにする
-  const t = Date.now();
-  data.fragments.push({ id: "from-other-pc", body: "別の PC で書いた断片\n向こうで書いた", status: "active", createdAt: t, updatedAt: t });
-  await page.evaluate(([n, text]) => (window.__mockFiles[n] = text), [name, JSON.stringify(data)]);
-
-  const before = await page.locator("#nav .row").count();
-  await page.click("#menu-button");
-  await page.click("#import-data");
-  await page.waitForSelector(".toast", { hasText: "断片 1 件を追加しました" });
-  assert.equal(await page.locator("#nav .row").count(), before + 1);
-  assert.equal(await page.locator("#nav .row", { hasText: "別の PC で書いた断片" }).count(), 1);
-
-  // もう一度読み込んでも増えない
-  await page.click("#menu-button");
-  await page.click("#import-data");
-  await page.waitForSelector(".toast", { hasText: "新しいデータはありませんでした" });
-  assert.equal(await page.locator("#nav .row").count(), before + 1);
-});
-
 // ---- 過去の入力からの補完 ----
 
 const ghost = (page) => page.evaluate(() => document.querySelector("#editor .cm-ghost")?.textContent ?? null);
-const hiddenCount = (page) => page.evaluate(() => window.__mockHidden);
 /** 本文（ゴーストテキストを除く） */
 const text = (page) =>
   page.evaluate(() =>
@@ -420,10 +444,9 @@ await test("過去の断片から次の文節をゴーストテキストで出�
   await page.keyboard.press("Tab");
   assert.equal(await text(page), "現状の Playwright ");
   assert.equal(await ghost(page), "構成を");
-  // 区切りの直後のゴーストテキスト（一覧は開かない）も、Esc で消すだけで小窓は隠さない
+  // 区切りの直後のゴーストテキスト（一覧は開かない）も、Esc で消すだけにする
   await page.keyboard.press("Escape");
   assert.equal(await ghost(page), null);
-  assert.equal(await hiddenCount(page), 0);
   await page.keyboard.press("Backspace");
   await page.keyboard.type(" ");
   assert.equal(await ghost(page), "構成を");
@@ -464,11 +487,10 @@ await test("打ちかけの文節の続きは一覧に並べ、↑↓ で選ん�
   await page.keyboard.press("Enter");
   assert.ok((await text(page)).endsWith("\nPRの差分を"), await text(page));
   assert.equal(await ghost(page), "確認して");
-  // Esc は一覧だけを閉じる（小窓は隠さない）。閉じたあとの Enter は改行
+  // Esc は一覧だけを閉じる。閉じたあとの Enter は改行
   await page.keyboard.press("Escape");
   assert.equal(await ghost(page), null);
   assert.deepEqual(await list(), []);
-  assert.equal(await hiddenCount(page), 0);
   await page.keyboard.press("Enter");
   // 空白・句読点の直後はゴーストテキストだけで、Enter は改行のまま
   await page.keyboard.type("feature/login にマージして、");
@@ -576,21 +598,16 @@ await test("Ctrl+Space の一覧で部分一致の候補を選んで挿入する
   await page.keyboard.press("Tab");
   await page.waitForSelector(".hist-popup", { state: "hidden" });
   assert.ok((await text(page)).endsWith("\n提案してください"), await text(page));
-  // Esc は一覧だけを閉じる（小窓は隠さない）。予測の一覧が出ないよう空の行で開く
+  // Esc は一覧だけを閉じる。予測の一覧が出ないよう空の行で開く
   await page.keyboard.press("Enter");
   await page.keyboard.press("Control+j");
   await page.waitForSelector(".hist-popup:not([hidden])");
   await page.keyboard.press("Escape");
   await page.waitForSelector(".hist-popup", { state: "hidden" });
-  assert.equal(await hiddenCount(page), 0);
   // 行頭の予測（前の行「提案してください」の続き）が出ていれば、Esc はそれを消すだけ
   assert.ok(await ghost(page));
   await page.keyboard.press("Escape");
   assert.equal(await ghost(page), null);
-  assert.equal(await hiddenCount(page), 0);
-  // 候補が出ていなければ小窓を隠す
-  await page.keyboard.press("Escape");
-  await page.waitForFunction(() => window.__mockHidden === 1);
 });
 
 await test("Ctrl+Space の一覧は、空白なしで打った日本語の末尾の文節で探し、その部分だけを置き換える", async (page) => {
@@ -738,8 +755,6 @@ async function dropInto(page, files) {
 
 const thumbs = (page) => page.locator("#attachments .att").count();
 
-const rows = (page) => page.locator("#nav .row").count();
-
 await test("画像を貼り付けると添付する。本文のコピーには画像を含めない", async (page) => {
   await freshFragment(page);
   await page.keyboard.type("この画面のボタンが押せない");
@@ -768,7 +783,7 @@ await test("画像ファイルをドロップして添付し、画像でない�
     ["notes.pdf", "application/pdf", btoa("%PDF-1.4")],
   ]);
   assert.equal(await thumbs(page), 1);
-  assert.ok((await page.getAttribute("#attachments .att-open", "title")).startsWith("screen.png"));
+  assert.ok((await page.getAttribute("#attachments .att-open", "title")).startsWith("画像 1"));
   await page.waitForSelector(".toast.error:has-text('PNG・JPEG・GIF・WebP')");
 });
 
@@ -807,28 +822,6 @@ await test("サムネイルから大きく表示し、コピーし、添付か�
   await page.waitForTimeout(100);
   assert.equal(await thumbs(page), 1);
   assert.ok((await page.textContent("#nav .row.selected")).includes("画像 1 枚"));
-});
-
-await test("書き出しに画像を含め、読み込むと画像も戻る", async (page) => {
-  await freshFragment(page);
-  await page.keyboard.type("画像つきの断片");
-  await pasteInto(page, [["image.png", "image/png", PNG_1X1]]);
-  await page.click("#menu-button");
-  await page.click("#export-data");
-  await page.waitForSelector(".toast:has-text('書き出しました')");
-  const files = await page.evaluate(() => window.__mockFiles);
-  const [name, json] = Object.entries(files)[0];
-  const data = JSON.parse(json);
-  assert.equal(data.attachments.length, 1);
-  assert.equal(data.attachments[0].data, PNG_1X1);
-  // 別の PC で書いた（ID の違う）断片として読み込む
-  const f = data.fragments.find((x) => x.body === "画像つきの断片");
-  const other = { ...data, fragments: [{ ...f, id: "from-other-pc" }], attachments: [{ ...data.attachments[0], id: "img-2", fragmentId: "from-other-pc" }] };
-  await page.evaluate(([n, t]) => (window.__mockFiles[n] = t), [name, JSON.stringify(other)]);
-  await page.click("#menu-button");
-  await page.click("#import-data");
-  await page.waitForSelector(".toast:has-text('画像 1 枚を取り込み')");
-  await page.locator("#nav .row", { hasText: "画像つきの断片" }).first().waitFor();
 });
 
 await browser.close();

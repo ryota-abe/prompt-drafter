@@ -1,25 +1,77 @@
 {
-  "name": "prompt-drafter",
-  "private": true,
+  "name": "prompt-memo",
+  "displayName": "プロンプトメモ",
+  "description": "思いついたプロンプトを書きため、タグと一覧で見渡し、過去のメモからの補完で使い回す",
   "version": "0.1.0",
-  "type": "module",
+  "publisher": "local",
+  "private": true,
+  "license": "UNLICENSED",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/ryota-abe/prompt-drafter"
+  },
+  "engines": {
+    "vscode": "^1.90.0"
+  },
+  "icon": "media/icon.png",
+  "categories": [
+    "Other"
+  ],
+  "main": "./dist/extension.js",
+  "activationEvents": [
+    "onStartupFinished",
+    "onWebviewPanel:promptMemo.main"
+  ],
+  "contributes": {
+    "commands": [
+      {
+        "command": "promptMemo.open",
+        "title": "プロンプトメモを開く",
+        "category": "プロンプトメモ"
+      },
+      {
+        "command": "promptMemo.openFolder",
+        "title": "保存先のフォルダーを開く",
+        "category": "プロンプトメモ"
+      }
+    ],
+    "keybindings": [
+      {
+        "command": "promptMemo.open",
+        "key": "ctrl+alt+m",
+        "mac": "cmd+alt+m"
+      }
+    ],
+    "configuration": {
+      "title": "プロンプトメモ",
+      "properties": {
+        "promptMemo.folder": {
+          "type": "string",
+          "default": "",
+          "markdownDescription": "メモを保存するフォルダー。空なら `ドキュメント\\プロンプトメモ`。`~` と `%USERPROFILE%` のような環境変数を使える。"
+        }
+      }
+    }
+  },
   "scripts": {
     "dev": "vite",
-    "build": "tsc --noEmit && vite build",
-    "preview": "vite preview",
+    "build": "tsc --noEmit -p . && tsc --noEmit -p ext && vite build && node scripts/build-ext.mjs",
     "test": "vitest run",
     "e2e": "node e2e/run.mjs",
-    "tauri": "tauri"
+    "package": "npm run build && vsce package --no-dependencies --skip-license --out dist/prompt-memo.vsix",
+    "test:vscode": "node test/vscode/run.mjs"
   },
   "dependencies": {
     "@codemirror/commands": "^6.11.2",
     "@codemirror/state": "^6.7.6",
-    "@codemirror/view": "^6.44.2",
-    "@tauri-apps/api": "^2.12.5",
-    "@tauri-apps/plugin-dialog": "^2.8.4"
+    "@codemirror/view": "^6.44.2"
   },
   "devDependencies": {
-    "@tauri-apps/cli": "^2.12.6",
+    "@types/node": "^22.20.7",
+    "@types/vscode": "1.90.0",
+    "@vscode/test-electron": "^3.1.0",
+    "@vscode/vsce": "^4.1.1",
+    "esbuild": "^0.28.2",
     "typescript": "^7.0.2",
     "vite": "^8.4.0",
     "vitest": "^5.1.2"

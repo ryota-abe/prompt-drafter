@@ -551,7 +551,7 @@ export function createEditor(parent: HTMLElement, opts: EditorOptions): DraftEdi
       // Ctrl+Space は IME の切り替えに使っている環境があるので Ctrl+J でも開く
       { key: "Ctrl-Space", run: openCompletion },
       { key: "Ctrl-j", run: openCompletion },
-      // 一覧を開かずゴーストテキストだけを出しているときも、Esc はそれを消すだけにする（小窓は隠さない）
+      // 一覧を開かずゴーストテキストだけを出しているときも、Esc はそれを消すだけにする
       { key: "Escape", run: (v) => (histOpen() ? (closeHistory(v), true) : ghostShown() ? (ghostRef!.dismiss(), true) : false) },
     ]),
   );
