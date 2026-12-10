@@ -95,7 +95,8 @@ export class MemoStore {
       status: m.archived ? "archived" : "active",
       tags: m.tags,
       createdAt: createdAtOf(id) ?? mtime,
-      updatedAt: Math.floor(mtime),
+      // utimes は秒の小数で書くので、…303ms が …302.999999ms で返ることがある。切り捨てずに丸める
+      updatedAt: Math.round(mtime),
       displayTitle: titleOf(m.body),
       attachments: this.attachments(id),
     };
@@ -247,8 +248,8 @@ export class MemoStore {
 
 /** 更新時刻を今（前の更新時刻より後ろ）にする */
 function bumpMtime(p: string) {
-  const before = fs.statSync(p).mtimeMs;
-  const t = Math.max(Date.now(), Math.floor(before) + 1);
+  const before = Math.round(fs.statSync(p).mtimeMs);
+  const t = Math.max(Date.now(), before + 1);
   fs.utimesSync(p, new Date(t), new Date(t));
 }
 
