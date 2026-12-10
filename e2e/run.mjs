@@ -293,10 +293,42 @@ await test("メニューから保存先のフォルダーを開く", async (page
   assert.equal(await page.isVisible("#app-menu"), false);
 });
 
+const navWidth = (page) => page.evaluate(() => Math.round(document.getElementById("nav").getBoundingClientRect().width));
+
+await test("一覧と本文のあいだの仕切りで幅を変え、次に開いたときも覚えている", async (page) => {
+  const before = await navWidth(page);
+  const box = await page.locator("#splitter").boundingBox();
+  const x = box.x + box.width / 2;
+  const y = box.y + box.height / 2;
+  await page.mouse.move(x, y);
+  await page.mouse.down();
+  await page.mouse.move(x + 120, y, { steps: 5 });
+  await page.mouse.up();
+  assert.equal(await navWidth(page), before + 120);
+  // 本文の側は 320px より狭くしない
+  await page.mouse.move(x + 120, y);
+  await page.mouse.down();
+  await page.mouse.move(990, y, { steps: 5 });
+  await page.mouse.up();
+  assert.equal(await navWidth(page), 1000 - 320);
+  // ←→ でも変えられる
+  await page.focus("#splitter");
+  await page.keyboard.press("ArrowLeft");
+  assert.equal(await navWidth(page), 1000 - 320 - 16);
+  await page.reload();
+  await page.waitForSelector(".cm-content");
+  assert.equal(await navWidth(page), 1000 - 320 - 16, "幅を覚えている");
+  // ダブルクリックで元に戻す
+  await page.dblclick("#splitter");
+  assert.equal(await navWidth(page), before);
+  await page.evaluate(() => localStorage.clear());
+});
+
 await test("Ctrl+B で一覧を隠す", async (page) => {
   await page.click(".cm-content");
   await page.keyboard.press("Control+b");
   assert.equal(await page.isVisible("#nav"), false);
+  assert.equal(await page.isVisible("#splitter"), false);
   await page.keyboard.press("Control+b");
   assert.equal(await page.isVisible("#nav"), true);
 });

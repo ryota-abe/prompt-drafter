@@ -52,6 +52,7 @@ const dialogOpen = () => document.querySelector("dialog[open]") !== null;
 // 画面の設定のキー
 const GHOST_SETTING = "suggest_ghost";
 const WRAP_SETTING = "editor_wrap";
+const NAV_WIDTH_SETTING = "nav_width";
 const EXCLUDES_SETTING = "suggest_excludes";
 
 const suggest = new SuggestIndex();
@@ -356,6 +357,7 @@ function allTags(list = ui.fragments): string[] {
 function renderNav() {
   const nav = $("#nav");
   nav.hidden = ui.listHidden;
+  $("#splitter").hidden = ui.listHidden;
   document.body.classList.toggle("list-hidden", ui.listHidden);
   const byNew = (a: Fragment, b: Fragment) => b.updatedAt - a.updatedAt;
   // 空の断片（新しく作って何も書いていないもの）は一覧に出さない
@@ -898,6 +900,75 @@ function toggleWrap() {
   guard(backend.setUiSetting(WRAP_SETTING, wrapOn ? "on" : "off"));
 }
 
+// ---- 一覧の幅 ---------------------------------------------------------------
+
+/** 一覧の最小の幅と、本文の側に残す最小の幅（px） */
+const NAV_MIN = 200;
+const PANE_MIN = 320;
+/** 一覧の幅。null は既定（画面の幅に合わせる） */
+let navWidth: number | null = null;
+
+function clampNav(w: number) {
+  const max = Math.max(NAV_MIN, $("#main").clientWidth - PANE_MIN);
+  return Math.round(Math.min(max, Math.max(NAV_MIN, w)));
+}
+
+function applyNavWidth() {
+  const nav = $("#nav");
+  nav.style.flexBasis = navWidth === null ? "" : `${navWidth}px`;
+  const sp = $("#splitter");
+  sp.setAttribute("aria-valuemin", String(NAV_MIN));
+  sp.setAttribute("aria-valuenow", String(Math.round(nav.getBoundingClientRect().width)));
+  editor?.view.requestMeasure();
+}
+
+function setNavWidth(w: number | null, save = true) {
+  navWidth = w === null ? null : clampNav(w);
+  applyNavWidth();
+  if (save) guard(backend.setUiSetting(NAV_WIDTH_SETTING, navWidth === null ? "" : String(navWidth)));
+}
+
+async function loadNavWidth() {
+  const v = Number(await backend.getUiSetting(NAV_WIDTH_SETTING).catch(() => null));
+  navWidth = v > 0 ? v : null;
+}
+
+function wireSplitter() {
+  const sp = $("#splitter");
+  const navNow = () => $("#nav").getBoundingClientRect().width;
+  sp.addEventListener("pointerdown", (e) => {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    sp.setPointerCapture(e.pointerId);
+    const startX = e.clientX;
+    const startW = navNow();
+    document.body.classList.add("resizing");
+    const move = (ev: PointerEvent) => setNavWidth(startW + ev.clientX - startX, false);
+    const up = () => {
+      sp.removeEventListener("pointermove", move);
+      sp.removeEventListener("pointerup", up);
+      sp.removeEventListener("pointercancel", up);
+      document.body.classList.remove("resizing");
+      setNavWidth(navWidth);
+    };
+    sp.addEventListener("pointermove", move);
+    sp.addEventListener("pointerup", up);
+    sp.addEventListener("pointercancel", up);
+  });
+  sp.addEventListener("dblclick", () => setNavWidth(null));
+  sp.addEventListener("keydown", (e) => {
+    const step = e.shiftKey ? 64 : 16;
+    if (e.key === "ArrowLeft") setNavWidth(navNow() - step);
+    else if (e.key === "ArrowRight") setNavWidth(navNow() + step);
+    else if (e.key === "Home") setNavWidth(NAV_MIN);
+    else if (e.key === "End") setNavWidth(Number.MAX_SAFE_INTEGER);
+    else return;
+    e.preventDefault();
+  });
+  // 窓を狭めたときも本文の側が潰れないよう、覚えた幅を収まる範囲で使う
+  window.addEventListener("resize", () => navWidth !== null && applyNavWidth());
+}
+
 // ---- キー操作 ---------------------------------------------------------------
 
 function onKey(e: KeyboardEvent) {
@@ -964,6 +1035,7 @@ function shell() {
     </header>
     <div id="main">
       <nav id="nav" aria-label="断片の一覧"></nav>
+      <div id="splitter" role="separator" aria-orientation="vertical" aria-label="一覧の幅（ドラッグか ←→ で変える。ダブルクリックで元に戻す）" title="ドラッグで一覧の幅を変える（ダブルクリックで元に戻す）" tabindex="0"></div>
       <section id="pane">
         <div id="banner" class="banner" hidden></div>
         <div id="tagbar" class="tagbar" aria-label="タグ" hidden></div>
@@ -1108,7 +1180,7 @@ async function main() {
   shell();
   backend = await createBackend();
   display = await loadDisplay();
-  await Promise.all([loadSuggestSettings(), loadWrap()]);
+  await Promise.all([loadSuggestSettings(), loadWrap(), loadNavWidth()]);
   applyDisplay(display);
   document.body.classList.toggle("in-browser", !inVscode);
   document.body.classList.toggle("in-vscode", inVscode);
@@ -1123,6 +1195,8 @@ async function main() {
     overlay: () => document.querySelector(".pane-float"),
   });
   wire();
+  wireSplitter();
+  applyNavWidth();
   backend.onChanged(() => {
     flushSave().then(reloadFragments);
   });
