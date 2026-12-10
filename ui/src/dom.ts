@@ -55,6 +55,8 @@ export function icon(paths: string[], size = 16): SVGSVGElement {
 export const archiveSvg = (size = 16) => icon(["M3 4h18v4H3z", "M5 8v11a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V8", "M10 12h4"], size);
 /** 箱から取り出す */
 export const unarchiveSvg = (size = 16) => icon(["M3 4h18v4H3z", "M5 8v11a1 1 0 0 0 1 1h3M19 8v11a1 1 0 0 1-1 1h-3", "M9 15l3-3 3 3M12 12v9"], size);
+/** ゴミ箱（削除） */
+export const trashSvg = (size = 16) => icon(["M4 7h16", "M9 7V4h6v3", "M6 7l1 13h10l1-13", "M10 11v6M14 11v6"], size);
 /** 2 枚重ねた紙（コピー） */
 export const copySvg = (size = 16) => icon(["M9 9h11v11H9z", "M5 15H4V4h11v1"], size);
 

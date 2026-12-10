@@ -46,10 +46,14 @@ async function test(name, fn) {
 
 const selectedTitle = (page) => page.textContent("#nav .row.selected .row-title");
 const copied = (page) => page.evaluate(() => window.__mockCopied);
-const archiveCount = async (page) => Number(await page.textContent(".status-tab[data-status=archived] .count"));
-const shownStatus = (page) => page.getAttribute(".status-tab[aria-pressed=true]", "data-status");
-const rows = (page) => page.locator("#nav .row").count();
-const showArchived = (page) => page.click(".status-tab[data-status=archived]");
+const archiveCount = async (page) => Number(await page.textContent(".archive-toggle .count"));
+const archiveOpen = async (page) => (await page.getAttribute(".archive-toggle", "aria-expanded")) === "true";
+// 作業中の行（アーカイブの折りたたみの中は含まない）
+const rows = (page) => page.locator("#nav .nav-body > .row").count();
+const archivedRows = (page) => page.locator("#nav .archive-rows .row").count();
+const showArchived = async (page) => {
+  if (!(await archiveOpen(page))) await page.click(".archive-toggle");
+};
 
 await test("Ctrl+Enter で本文をコピーする。アーカイブはしない", async (page) => {
   assert.equal(await selectedTitle(page), "認証のトークン更新を修正");
@@ -95,14 +99,14 @@ await test("ヘッダーのボタンでアーカイブして次の断片を開�
   await page.click("#banner button:has-text('作業中に戻す')");
   await page.waitForSelector("#banner", { state: "hidden" });
   assert.equal(await archiveCount(page), 4);
-  assert.equal(await shownStatus(page), "active");
+  // 作業中の並びに戻る
+  assert.equal(await page.locator("#nav .nav-body > .row.selected").count(), 1);
   assert.equal(await selectedTitle(page), title);
 });
 
 await test("一覧の行のホバーアイコンでコピー・アーカイブする", async (page) => {
-  const rowCount = () => page.evaluate(() => document.querySelectorAll("#nav .row").length);
-  const n = await rowCount();
-  const row = page.locator("#nav .row").nth(1);
+  const n = await rows(page);
+  const row = page.locator("#nav .nav-body > .row").nth(1);
   const title = await row.locator(".row-title").textContent();
   const archiveBtn = row.locator(".row-action[title=アーカイブ]");
   assert.equal(await archiveBtn.isVisible(), false);
@@ -114,18 +118,86 @@ await test("一覧の行のホバーアイコンでコピー・アーカイブ�
   assert.ok((await copied(page))[0].startsWith(title));
   assert.notEqual(await selectedTitle(page), title);
   await archiveBtn.click();
-  await page.waitForFunction((n) => document.querySelectorAll("#nav .row").length === n - 1, n);
+  await page.waitForFunction((n) => document.querySelectorAll("#nav .nav-body > .row").length === n - 1, n);
   assert.equal(await archiveCount(page), 5);
 });
 
 await test("アーカイブ一覧のホバーアイコンで作業中に戻す", async (page) => {
   await showArchived(page);
-  const n = await page.evaluate(() => document.querySelectorAll("#nav .row").length);
-  const row = page.locator("#nav .row").first();
+  const n = await archivedRows(page);
+  const active = await rows(page);
+  const row = page.locator("#nav .archive-rows .row").first();
+  const title = await row.locator(".row-title").textContent();
   await row.hover();
   await row.locator(".row-action[title=作業中に戻す]").click();
-  await page.waitForFunction((n) => document.querySelectorAll("#nav .row").length === n - 1, n);
-  assert.equal(await shownStatus(page), "archived");
+  await page.waitForFunction((n) => document.querySelectorAll("#nav .archive-rows .row").length === n - 1, n);
+  assert.equal(await rows(page), active + 1);
+  assert.ok((await page.locator("#nav .nav-body > .row .row-title").allTextContents()).includes(title));
+  assert.equal(await archiveOpen(page), true);
+});
+
+await test("一覧の行の削除アイコンで、確かめてから断片を消す", async (page) => {
+  const n = await rows(page);
+  const row = page.locator("#nav .nav-body > .row").nth(1);
+  const id = await row.getAttribute("data-id");
+  const title = await row.locator(".row-title").textContent();
+  await row.hover();
+  await row.locator(".row-action[title=削除]").click();
+  await page.waitForSelector("#trash-confirm[open]");
+  assert.ok((await page.textContent("#trash-message")).includes(title));
+  // 既定はキャンセル。Enter でも Esc でも消さない
+  await page.keyboard.press("Enter");
+  await page.waitForSelector("#trash-confirm", { state: "hidden" });
+  await row.hover();
+  await row.locator(".row-action[title=削除]").click();
+  await page.keyboard.press("Escape");
+  await page.waitForSelector("#trash-confirm", { state: "hidden" });
+  assert.equal(await rows(page), n);
+  assert.deepEqual(await page.evaluate(() => window.__mockTrashed), []);
+  // 削除を押すと消える。開いている断片はそのまま
+  const selected = await selectedTitle(page);
+  await row.hover();
+  await row.locator(".row-action[title=削除]").click();
+  await page.click("#trash-ok");
+  await page.waitForSelector(".toast:has-text('削除しました')");
+  assert.equal(await rows(page), n - 1);
+  assert.equal(await page.locator(`#nav .row[data-id="${id}"]`).count(), 0);
+  assert.deepEqual(await page.evaluate(() => window.__mockTrashed), [id]);
+  assert.equal(await selectedTitle(page), selected);
+});
+
+await test("ヘッダーの削除ボタンで開いている断片を消し、次の断片を開く。アーカイブも消せる", async (page) => {
+  const title = await selectedTitle(page);
+  await page.click("#trash-button");
+  await page.click("#trash-ok");
+  await page.waitForSelector(".toast:has-text('削除しました')");
+  assert.notEqual(await selectedTitle(page), title);
+  assert.equal(await page.locator("#nav .row-title", { hasText: title }).count(), 0);
+  // Ctrl+P でも見つからない
+  await page.keyboard.press("Control+p");
+  await page.keyboard.type(title);
+  assert.equal(await page.locator(".switch-item").count(), 0);
+  await page.keyboard.press("Escape");
+  // アーカイブの断片も消せる
+  await showArchived(page);
+  const n = await archivedRows(page);
+  const row = page.locator("#nav .archive-rows .row").first();
+  await row.hover();
+  await row.locator(".row-action[title=削除]").click();
+  await page.click("#trash-ok");
+  await page.waitForFunction((n) => document.querySelectorAll("#nav .archive-rows .row").length === n - 1, n);
+  assert.equal(await archiveCount(page), n - 1);
+});
+
+await test("一覧の行は 1 件ずつ枠で囲み、すき間を空ける", async (page) => {
+  const boxes = await page.$$eval("#nav .nav-body > .row", (els) =>
+    els.map((e) => {
+      const r = e.getBoundingClientRect();
+      return { top: r.top, bottom: r.bottom, border: getComputedStyle(e).borderTopWidth };
+    }),
+  );
+  for (let i = 1; i < boxes.length; i++) assert.ok(boxes[i].top - boxes[i - 1].bottom >= 4, `行 ${i} のすき間`);
+  assert.ok(boxes.every((b) => b.border === "1px"));
 });
 
 await test("Ctrl+P で断片を検索して開く", async (page) => {
@@ -156,11 +228,13 @@ await test("Ctrl+P は既定で作業中とアーカイブを混ぜて探し、T
   assert.equal(await pill(), "アーカイブ");
   await page.keyboard.press("Tab");
   assert.equal(await pill(), "すべて");
-  // アーカイブの断片を開くと、横の一覧もアーカイブ側に切り替わる
+  // アーカイブの断片を開くと、横の一覧のアーカイブの折りたたみを開く
+  assert.equal(await archiveOpen(page), false);
   await page.keyboard.press("Enter");
   await page.waitForSelector("#switcher", { state: "hidden" });
   assert.ok((await selectedTitle(page)).startsWith("使い終えたプロンプト"));
-  assert.equal(await shownStatus(page), "archived");
+  assert.equal(await archiveOpen(page), true);
+  assert.equal(await page.locator("#nav .archive-rows .row.selected").count(), 1);
 });
 
 await test("Ctrl+P の一覧も一覧と同じく、本文の続きとタグと日時を出す", async (page) => {
@@ -226,8 +300,8 @@ await test("タイトルだけの短い断片は、本文の続きを出さず�
 const tagFilters = (page) =>
   page.$$eval(".tag-filter", (els) => els.map((e) => `${e.firstChild.textContent} ${e.querySelector(".count").textContent}`));
 
-await test("タグで一覧を絞り、状態ごとの件数とタグごとの件数を出す", async (page) => {
-  assert.equal(await page.textContent(".status-tab[data-status=active] .count"), "5");
+await test("タグで一覧を絞り、作業中のタグごとの件数とアーカイブの件数を出す", async (page) => {
+  assert.equal(await rows(page), 5);
   assert.equal(await archiveCount(page), 4);
   assert.deepEqual(await tagFilters(page), ["すべて 5", "あとで 2", "調査 2", "定型 1", "タグなし 1"]);
   await page.click(".tag-filter[data-tag=あとで]");
@@ -238,9 +312,33 @@ await test("タグで一覧を絞り、状態ごとの件数とタグごとの�
   // もう一度押すと絞り込みをやめる
   await page.click(".tag-filter:has-text('タグなし')");
   assert.equal(await rows(page), 5);
-  // アーカイブの側ではアーカイブの件数で数える
+  // タグの絞り込みはアーカイブの折りたたみにも効く
+  await page.click(".tag-filter[data-tag=あとで]");
+  assert.equal(await archiveCount(page), 0);
   await showArchived(page);
-  assert.deepEqual(await tagFilters(page), ["すべて 4", "タグなし 4"]);
+  assert.equal(await archivedRows(page), 0);
+  await page.waitForSelector(".archive-section .nav-empty:has-text('このタグのアーカイブはありません')");
+  await page.click(".tag-filter:has-text('タグなし')");
+  assert.equal(await archiveCount(page), 4);
+  assert.equal(await archivedRows(page), 4);
+});
+
+await test("作業中の下のアーカイブは折りたたまれていて、開いた状態を覚える", async (page) => {
+  assert.equal(await archiveOpen(page), false);
+  assert.equal(await archivedRows(page), 0);
+  assert.equal(await page.locator(".status-tab").count(), 0);
+  // アーカイブの見出しは作業中の行のあとに来る
+  const order = await page.$$eval("#nav .nav-body > *", (els) => els.map((e) => e.className.split(" ")[0]));
+  assert.equal(order.at(-1), "archive-section");
+  assert.ok(order.slice(0, -1).every((c) => c === "row"));
+  await page.click(".archive-toggle");
+  assert.equal(await archivedRows(page), 4);
+  await page.reload();
+  await page.waitForSelector("#nav .row");
+  assert.equal(await archiveOpen(page), true);
+  assert.equal(await archivedRows(page), 4);
+  await page.click(".archive-toggle");
+  assert.equal(await archivedRows(page), 0);
 });
 
 await test("開いている断片にタグを付け外しする", async (page) => {
@@ -293,10 +391,42 @@ await test("メニューから保存先のフォルダーを開く", async (page
   assert.equal(await page.isVisible("#app-menu"), false);
 });
 
+const navWidth = (page) => page.evaluate(() => Math.round(document.getElementById("nav").getBoundingClientRect().width));
+
+await test("一覧と本文のあいだの仕切りで幅を変え、次に開いたときも覚えている", async (page) => {
+  const before = await navWidth(page);
+  const box = await page.locator("#splitter").boundingBox();
+  const x = box.x + box.width / 2;
+  const y = box.y + box.height / 2;
+  await page.mouse.move(x, y);
+  await page.mouse.down();
+  await page.mouse.move(x + 120, y, { steps: 5 });
+  await page.mouse.up();
+  assert.equal(await navWidth(page), before + 120);
+  // 本文の側は 320px より狭くしない
+  await page.mouse.move(x + 120, y);
+  await page.mouse.down();
+  await page.mouse.move(990, y, { steps: 5 });
+  await page.mouse.up();
+  assert.equal(await navWidth(page), 1000 - 320);
+  // ←→ でも変えられる
+  await page.focus("#splitter");
+  await page.keyboard.press("ArrowLeft");
+  assert.equal(await navWidth(page), 1000 - 320 - 16);
+  await page.reload();
+  await page.waitForSelector(".cm-content");
+  assert.equal(await navWidth(page), 1000 - 320 - 16, "幅を覚えている");
+  // ダブルクリックで元に戻す
+  await page.dblclick("#splitter");
+  assert.equal(await navWidth(page), before);
+  await page.evaluate(() => localStorage.clear());
+});
+
 await test("Ctrl+B で一覧を隠す", async (page) => {
   await page.click(".cm-content");
   await page.keyboard.press("Control+b");
   assert.equal(await page.isVisible("#nav"), false);
+  assert.equal(await page.isVisible("#splitter"), false);
   await page.keyboard.press("Control+b");
   assert.equal(await page.isVisible("#nav"), true);
 });
@@ -434,6 +564,60 @@ async function freshFragment(page) {
   await page.keyboard.press("Control+n");
   await page.waitForSelector("#editor .cm-placeholder");
 }
+
+// ---- # でタグを選ぶ ----
+
+const tagPopupItems = (page) => page.locator(".tag-popup:not([hidden]) .at-item .at-label").allTextContents();
+const currentTags = (page) => page.$$eval("#tagbar .tag-edit", (els) => els.map((e) => e.firstChild.textContent));
+
+await test("本文で # を打つとタグの一覧を出し、選ぶと本文から消してタグにする", async (page) => {
+  await page.click(".nav-head .nav-new");
+  await page.keyboard.type("ログの調査をして");
+  await page.keyboard.type(" #");
+  // 付いていないタグを多い順に出す
+  assert.deepEqual(await tagPopupItems(page), ["#あとで", "#調査", "#定型"]);
+  await page.keyboard.type("調");
+  assert.deepEqual(await tagPopupItems(page), ["#調査", "新しいタグ #調"]);
+  await page.keyboard.press("Enter");
+  await page.waitForFunction(() => document.querySelector("#tagbar .tag-edit")?.firstChild.textContent === "調査");
+  // # と前の空白は本文に残さない。予測のゴーストテキストも出さない
+  assert.equal(await text(page), "ログの調査をして");
+  assert.equal(await page.isVisible(".tag-popup"), false);
+  // 付けたタグは一覧に出さない。新しい名前も付けられる（新しいタグは Tab か、↑↓ で選んで Enter）
+  await page.keyboard.type(" ＃");
+  assert.deepEqual(await tagPopupItems(page), ["#あとで", "#定型"]);
+  await page.keyboard.type("急ぎ");
+  assert.deepEqual(await tagPopupItems(page), ["新しいタグ #急ぎ"]);
+  await page.keyboard.press("Tab");
+  await page.waitForFunction(() => document.querySelectorAll("#tagbar .tag-edit").length === 2);
+  assert.deepEqual(await currentTags(page), ["調査", "急ぎ"]);
+  assert.equal(await text(page), "ログの調査をして");
+});
+
+await test("# のタグの一覧は、見出しの「# 」、語の途中の #、Esc では閉じる。新しい名前は Enter だけでは付けない", async (page) => {
+  await freshFragment(page);
+  await page.keyboard.type("#");
+  assert.equal(await page.isVisible(".tag-popup"), true);
+  await page.keyboard.type(" 見出し");
+  assert.equal(await page.isVisible(".tag-popup"), false);
+  await page.keyboard.press("Enter");
+  await page.keyboard.type("https://example.com/page#top");
+  assert.equal(await page.isVisible(".tag-popup"), false);
+  await page.keyboard.press("Enter");
+  await page.keyboard.type("#あ");
+  assert.equal(await page.isVisible(".tag-popup"), true);
+  await page.keyboard.press("Escape");
+  assert.equal(await page.isVisible(".tag-popup"), false);
+  await page.keyboard.type("と");
+  assert.equal(await page.isVisible(".tag-popup"), false, "Esc で閉じた # では開き直さない");
+  // 「PR #42」の行末の Enter は改行のまま
+  await page.keyboard.press("Enter");
+  await page.keyboard.type("PR #42");
+  assert.deepEqual(await tagPopupItems(page), ["新しいタグ #42"]);
+  await page.keyboard.press("Enter");
+  assert.equal(await text(page), "# 見出し\nhttps://example.com/page#top\n#あと\nPR #42\n");
+  assert.deepEqual(await currentTags(page), []);
+});
 
 await test("過去の断片から次の文節をゴーストテキストで出し、Tab で確定するとすぐ次の文節を出す。Ctrl+→ は 1 文節ずつ", async (page) => {
   await freshFragment(page);

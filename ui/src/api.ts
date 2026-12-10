@@ -13,7 +13,10 @@ export interface Backend {
   updateBody(id: string, body: string): Promise<Fragment>;
   setStatus(id: string, status: Status): Promise<Fragment>;
   setTags(id: string, tags: string[]): Promise<Fragment>;
+  /** 空の断片を片付ける（そのまま消す） */
   deleteFragment(id: string): Promise<void>;
+  /** 使う人が選んで断片を消す。ゴミ箱に移せたら true */
+  trashFragment(id: string): Promise<boolean>;
   /** 本文をクリップボードにコピーする（アーカイブはしない） */
   copyFragment(id: string): Promise<void>;
 
@@ -80,6 +83,7 @@ function vscodeBackend(): Backend {
     setStatus: (id, status) => call("setStatus", id, status),
     setTags: (id, tags) => call("setTags", id, tags),
     deleteFragment: (id) => call("deleteFragment", id),
+    trashFragment: (id) => call("trashFragment", id),
     copyFragment: (id) => call("copyFragment", id),
     addAttachment: (fragmentId, data) => call("addAttachment", fragmentId, data),
     removeAttachment: (id) => call("removeAttachment", id),

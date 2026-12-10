@@ -20,6 +20,11 @@
   --warn-fg: #6b4e12;
   --danger: #b3261e;
   --sel: #cfdaf6;
+  /* 一覧の 1 件ずつのカード */
+  --card-bg: #ffffff;
+  --card-line: #e2e2dc;
+  --card-sel: #f2f5fd;
+  --danger-text: #ffffff;
   --shadow: 0 8px 24px rgba(0, 0, 0, 0.14);
   --sans: "Yu Gothic UI", "Meiryo UI", "Noto Sans JP", "Noto Sans CJK JP", system-ui, sans-serif;
   --mono: "Cascadia Mono", "JetBrains Mono", Consolas, "Noto Sans Mono CJK JP", monospace;
@@ -52,6 +57,10 @@
     --warn-fg: #f0d9a0;
     --danger: #ff8a80;
     --sel: #34467a;
+    --card-bg: #2a2a27;
+    --card-line: #3b3b37;
+    --card-sel: #263150;
+    --danger-text: #1d1d1b;
     --shadow: 0 8px 24px rgba(0, 0, 0, 0.5);
     color-scheme: dark;
   }
@@ -63,6 +72,8 @@
 html,
 body {
   margin: 0;
+  /* VS Code は Webview の body に左右 20px の余白（padding: 0 20px）を付けるので消す */
+  padding: 0;
   height: 100%;
   background: var(--bg);
   color: var(--text);
@@ -147,12 +158,6 @@ mark {
   background: var(--panel-2);
   color: var(--text);
 }
-.app-name {
-  font-size: 11px;
-  color: var(--muted);
-  white-space: nowrap;
-  padding: 0 4px;
-}
 .menu-wrap {
   position: relative;
   flex: none;
@@ -221,6 +226,8 @@ mark {
 #nav {
   flex: 0 0 clamp(260px, 38%, 520px);
   min-width: 0;
+  /* 幅を変えても本文の側を潰さない */
+  max-width: max(160px, calc(100% - 320px));
   overflow: hidden;
   border-right: 1px solid var(--line);
   background: var(--panel);
@@ -231,6 +238,40 @@ mark {
 }
 #nav[hidden] {
   display: none;
+}
+/* 一覧と本文のあいだの仕切り。ドラッグ・←→ で一覧の幅を変える */
+#splitter {
+  flex: 0 0 7px;
+  margin: 0 -3px;
+  position: relative;
+  z-index: 5;
+  cursor: col-resize;
+  touch-action: none;
+}
+#splitter[hidden] {
+  display: none;
+}
+#splitter::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 3px;
+  width: 1px;
+}
+#splitter:hover::after,
+#splitter:focus-visible::after,
+body.resizing #splitter::after {
+  left: 2px;
+  width: 3px;
+  background: var(--accent);
+}
+#splitter:focus-visible {
+  outline: none;
+}
+body.resizing {
+  cursor: col-resize;
+  user-select: none;
 }
 .nav-head {
   display: flex;
@@ -264,23 +305,33 @@ mark {
   flex: 1;
   overflow-y: auto;
   min-height: 0;
+  padding: 6px 0 8px;
 }
 .nav-empty {
   padding: 6px 10px;
   color: var(--muted);
   font-size: 11px;
 }
+/* 1 件ずつ枠で囲み、すき間を空けて、隣のメモとつながって見えないようにする */
 .row {
-  --row-bg: transparent;
+  --row-bg: var(--card-bg);
   position: relative;
   display: flex;
   align-items: center;
-  padding: 0 0 0 10px;
+  margin: 0 8px 6px;
+  padding: 2px 0 2px 10px;
   background: var(--row-bg);
+  border: 1px solid var(--card-line);
+  border-radius: 7px;
+  overflow: hidden;
 }
 .row.selected {
-  --row-bg: var(--bg);
-  box-shadow: inset 2px 0 0 var(--accent);
+  --row-bg: var(--card-sel);
+  border-color: var(--accent);
+  box-shadow: inset 3px 0 0 var(--accent);
+}
+.row-main:focus-visible {
+  outline-offset: -2px;
 }
 /* 操作アイコンはホバー時だけ、本文の上に重ねて出す（ふだんは本文が幅いっぱいを使う） */
 .row-actions {
@@ -338,6 +389,7 @@ mark {
 }
 .row:not(.selected):hover {
   --row-bg: var(--panel-2);
+  border-color: var(--line-strong);
 }
 .row-title {
   white-space: nowrap;
@@ -393,13 +445,7 @@ mark {
   white-space: nowrap;
 }
 
-/* 状態の切り替えとタグの絞り込み（件数つき） */
-.status-tabs {
-  display: flex;
-  gap: 4px;
-  padding: 0 6px 4px;
-}
-.status-tab,
+/* タグの絞り込み（件数つき） */
 .tag-filter {
   border: 1px solid var(--line-strong);
   background: transparent;
@@ -412,15 +458,9 @@ mark {
   gap: 6px;
   font-size: 12px;
 }
-.status-tab {
-  flex: 1;
-  justify-content: center;
-}
-.status-tab:hover,
 .tag-filter:hover {
   background: var(--panel-2);
 }
-.status-tab[aria-pressed="true"],
 .tag-filter[aria-pressed="true"] {
   background: var(--accent);
   border-color: var(--accent);
@@ -447,6 +487,45 @@ mark {
 }
 .tag-filter.none {
   font-style: italic;
+}
+
+/* 作業中の下に置く、アーカイブの折りたたみ */
+.archive-section {
+  margin-top: 4px;
+  padding-top: 4px;
+  border-top: 1px solid var(--line);
+}
+.archive-section.open .archive-toggle {
+  margin-bottom: 4px;
+}
+.archive-toggle {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  min-height: 28px;
+  padding: 4px 10px;
+  border: 0;
+  background: transparent;
+  color: var(--text-2);
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+}
+.archive-toggle:hover {
+  background: var(--panel-2);
+}
+.archive-toggle .chevron {
+  display: inline-block;
+  width: 10px;
+  font-size: 10px;
+  transition: transform 0.1s;
+}
+.archive-toggle[aria-expanded="true"] .chevron {
+  transform: rotate(90deg);
+}
+.archive-rows .row-main {
+  color: var(--text-2);
 }
 
 /* 開いている断片のタグ */
@@ -1036,6 +1115,22 @@ dialog label.check input {
 .dialog-actions .danger {
   color: var(--danger);
 }
+.dialog-actions .danger-fill {
+  background: var(--danger);
+  border-color: var(--danger);
+  color: var(--danger-text);
+  font-weight: 700;
+}
+dialog.confirm {
+  width: min(420px, calc(100vw - 24px));
+}
+dialog.confirm p {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+#trash-button:hover {
+  color: var(--danger);
+}
 .dialog-actions [hidden] {
   display: none;
 }
@@ -1089,6 +1184,10 @@ body.in-vscode {
   --chip-n-bg: var(--vscode-list-hoverBackground);
   --mark: var(--vscode-editor-findMatchHighlightBackground);
   --sel: var(--vscode-editor-selectionBackground);
+  --card-bg: var(--vscode-editor-background);
+  --card-line: color-mix(in srgb, var(--vscode-foreground) 16%, transparent);
+  --card-sel: var(--vscode-list-inactiveSelectionBackground, var(--vscode-editor-background));
+  --danger-text: var(--vscode-editor-background);
   --danger: var(--vscode-errorForeground);
   --shadow: 0 8px 24px var(--vscode-widget-shadow, rgba(0, 0, 0, 0.3));
   --warn-bg: var(--vscode-inputValidation-warningBackground, var(--vscode-editorWidget-background));

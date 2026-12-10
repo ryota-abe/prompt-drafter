@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { MAX_IMAGE_BYTES, bytesToBase64, imageProblem, pastedImages } from "./image";
+import { MAX_IMAGE_BYTES, bytesToBase64, dataUrlToBlob, imageProblem, pastedImages } from "./image";
 
 function transfer(text: string, files: { name: string; type: string }[]) {
   return {
@@ -42,5 +42,17 @@ describe("imageProblem", () => {
     expect(imageProblem({ type: "image/svg+xml", size: 10 })).toContain("PNG・JPEG");
     expect(imageProblem({ type: "application/pdf", size: 10 })).toContain("PNG・JPEG");
     expect(imageProblem({ type: "image/jpeg", size: MAX_IMAGE_BYTES + 1 })).toContain("大きすぎます");
+  });
+});
+
+describe("dataUrlToBlob", () => {
+  it("base64 の data URL を Blob にする", async () => {
+    const b = dataUrlToBlob("data:image/png;base64,iVBORw==");
+    expect(b.type).toBe("image/png");
+    expect([...new Uint8Array(await b.arrayBuffer())]).toEqual([0x89, 0x50, 0x4e, 0x47]);
+  });
+  it("base64 でなければ断る", () => {
+    expect(() => dataUrlToBlob("data:text/plain,abc")).toThrow("読めませんでした");
+    expect(() => dataUrlToBlob("https://example.com/a.png")).toThrow();
   });
 });

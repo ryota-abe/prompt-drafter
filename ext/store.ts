@@ -95,7 +95,8 @@ export class MemoStore {
       status: m.archived ? "archived" : "active",
       tags: m.tags,
       createdAt: createdAtOf(id) ?? mtime,
-      updatedAt: Math.floor(mtime),
+      // utimes は秒の小数で書くので、…303ms が …302.999999ms で返ることがある。切り捨てずに丸める
+      updatedAt: Math.round(mtime),
       displayTitle: titleOf(m.body),
       attachments: this.attachments(id),
     };
@@ -140,6 +141,26 @@ export class MemoStore {
   setTags(id: string, tags: string[]): Fragment {
     const m = this.read(id);
     return this.write(id, { ...m, tags: normalizeTags(tags) });
+  }
+
+  /**
+   * 断片を消す（本文のファイルと画像のフォルダー）。moveToTrash を渡すと OS のゴミ箱に移し、
+   * 移せなかったものはそのまま消す。すべてゴミ箱に移せたら true
+   */
+  async remove(id: string, moveToTrash?: (p: string) => Promise<void>): Promise<boolean> {
+    const targets = [this.mdPath(id), this.imageDir(id)].filter((p) => fs.existsSync(p));
+    let trashed = !!moveToTrash;
+    for (const p of targets) {
+      this.touch(p);
+      try {
+        if (!moveToTrash) throw new Error("no trash");
+        await moveToTrash(p);
+      } catch {
+        trashed = false;
+        fs.rmSync(p, { recursive: true, force: true });
+      }
+    }
+    return trashed;
   }
 
   delete(id: string) {
@@ -247,8 +268,8 @@ export class MemoStore {
 
 /** 更新時刻を今（前の更新時刻より後ろ）にする */
 function bumpMtime(p: string) {
-  const before = fs.statSync(p).mtimeMs;
-  const t = Math.max(Date.now(), Math.floor(before) + 1);
+  const before = Math.round(fs.statSync(p).mtimeMs);
+  const t = Math.max(Date.now(), before + 1);
   fs.utimesSync(p, new Date(t), new Date(t));
 }
 

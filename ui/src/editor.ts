@@ -77,6 +77,17 @@ export interface EditorOptions {
   wrap?: boolean;
   /** エディタの下端に重ねて浮かせている要素（コピーのボタン）。カーソルの行がその下に隠れないようにスクロールする */
   overlay?: () => Element | null;
+  /** # を打ってタグを選ぶ */
+  tags?: TagOptions;
+}
+
+export interface TagOptions {
+  /** 使われているタグと、付いている断片の数（多い順） */
+  all: () => { tag: string; count: number }[];
+  /** 今の断片に付いているタグ */
+  current: () => string[];
+  /** タグを選んだ（今の断片に付ける） */
+  onPick: (tag: string) => void;
 }
 
 export interface HistoryOptions {
@@ -96,8 +107,15 @@ export interface HistoryOptions {
  */
 function placeSuggest(view: EditorView, dom: HTMLElement, anchor: number, cursor: number) {
   view.requestMeasure({
-    read: (v) => ({ at: v.coordsAtPos(anchor), cur: v.coordsAtPos(cursor) }),
-    write: ({ at, cur }) => {
+    read: (v) => {
+      // 測る前に本文が短くなっていたら（確定して # の語を消したときなど）、古い位置は使わない
+      const len = v.state.doc.length;
+      if (dom.hidden || anchor > len || cursor > len) return null;
+      return { at: v.coordsAtPos(anchor), cur: v.coordsAtPos(cursor) };
+    },
+    write: (m) => {
+      if (!m) return;
+      const { at, cur } = m;
       if (!at || !cur) return;
       dom.style.maxHeight = "";
       const r = dom.getBoundingClientRect();
@@ -387,6 +405,182 @@ class HistoryPopup {
   }
 }
 
+// ---- # でタグを選ぶ -----------------------------------------------------------
+
+/** 行頭か空白の直後の # （全角の ＃ も）から、カーソルまで。空白と # を含まない */
+const TAG_QUERY_RE = /(?:^|\s)([#＃])([^\s#＃]*)$/;
+/** 一覧に出すタグの数 */
+const TAG_LIMIT = 8;
+
+interface TagItem {
+  tag: string;
+  /** 新しく作るタグ */
+  isNew: boolean;
+  count: number;
+}
+
+/**
+ * 本文で # を打つと、使われているタグを一覧に出す（打った文字で絞る）。選ぶと # からカーソルまでを本文から消し、
+ * タグとして断片に付ける（タグは本文の外に持つので、コピーする本文には残さない）。
+ * 見た目とキー操作はほかの一覧にそろえる（↑↓ で選んで Tab・Enter で確定、Esc で閉じる）。
+ * 「# 見出し」のように # の直後に空白を打つと閉じる。
+ */
+class TagPopup {
+  /** # の位置 */
+  active: { from: number } | null = null;
+  items: TagItem[] = [];
+  selected = 0;
+  /** ↑↓ で選んだか。新しいタグは選んでからでないと Enter で確定しない（「PR #42」の行末の Enter で改行できるように） */
+  armed = false;
+  /** Esc で閉じた # の位置（そこでは開き直さない） */
+  dismissedAt: number | null = null;
+  dom: HTMLElement;
+
+  constructor(
+    readonly view: EditorView,
+    readonly opts: TagOptions,
+  ) {
+    this.dom = h("div", { class: "at-popup suggest-popup tag-popup", role: "listbox", "aria-label": "タグ", hidden: true });
+    this.dom.addEventListener("mousedown", (e) => e.preventDefault());
+    document.body.appendChild(this.dom);
+  }
+
+  get open() {
+    return this.active !== null;
+  }
+
+  update(u: ViewUpdate) {
+    if (this.dismissedAt !== null && u.docChanged) this.dismissedAt = u.changes.mapPos(this.dismissedAt, -1);
+    if (!u.docChanged && !u.selectionSet && !u.focusChanged) return;
+    const typed = u.transactions.some((tr) => tr.isUserEvent("input") || tr.isUserEvent("delete"));
+    const q = u.view.hasFocus ? this.queryAt(u.state) : null;
+    // 開くのは打った・消したときだけ。開いたあとはカーソルが # の語の中にあるあいだ開いておく
+    if (!q || q.from === this.dismissedAt || (!this.active && !typed) || (this.active && this.active.from !== q.from && !typed)) return this.close();
+    if (this.active?.from !== q.from) this.selected = 0;
+    if (typed) this.armed = false;
+    this.active = { from: q.from };
+    this.search(q.query);
+  }
+
+  /** カーソルの前の「#語」。カーソルの後ろが語の続きなら出さない */
+  queryAt(state: EditorState): { from: number; query: string } | null {
+    const sel = state.selection.main;
+    if (!sel.empty) return null;
+    const line = state.doc.lineAt(sel.head);
+    const after = state.doc.sliceString(sel.head, Math.min(line.to, sel.head + 1));
+    if (after && !/\s/.test(after)) return null;
+    const m = TAG_QUERY_RE.exec(line.text.slice(0, sel.head - line.from));
+    if (!m) return null;
+    return { from: sel.head - m[2].length - 1, query: m[2] };
+  }
+
+  search(query: string) {
+    const q = query.toLowerCase();
+    const have = new Set(this.opts.current());
+    const all = this.opts.all().filter((t) => !have.has(t.tag));
+    const hits = all
+      .map((t) => ({ ...t, at: t.tag.toLowerCase().indexOf(q) }))
+      .filter((t) => t.at >= 0)
+      // 先頭で一致したものを上に。同じなら多い順（all の順）のまま
+      .sort((a, b) => Number(a.at > 0) - Number(b.at > 0));
+    this.items = hits.slice(0, TAG_LIMIT).map((t) => ({ tag: t.tag, isNew: false, count: t.count }));
+    const exists = query && (this.opts.all().some((t) => t.tag.toLowerCase() === q) || have.has(query));
+    if (query && !exists) this.items.push({ tag: query, isNew: true, count: 0 });
+    this.selected = Math.min(this.selected, Math.max(0, this.items.length - 1));
+    this.render(query);
+  }
+
+  close() {
+    if (!this.active) return;
+    this.active = null;
+    this.items = [];
+    this.selected = 0;
+    this.armed = false;
+    this.dom.hidden = true;
+  }
+
+  /** Enter で確定するか（新しいタグは ↑↓ で選んだあとだけ） */
+  get enterAccepts() {
+    const it = this.items[this.selected];
+    return !!it && (!it.isNew || this.armed);
+  }
+
+  dismiss() {
+    if (this.active) this.dismissedAt = this.active.from;
+    this.close();
+  }
+
+  move(d: number) {
+    if (!this.items.length) return;
+    this.selected = (this.selected + d + this.items.length) % this.items.length;
+    this.armed = true;
+    this.search(this.queryAt(this.view.state)?.query ?? "");
+    revealWithMargin(this.dom.querySelector(".at-item.selected"));
+  }
+
+  accept() {
+    const a = this.active;
+    const it = this.items[this.selected];
+    if (!a || !it) return false;
+    const state = this.view.state;
+    const head = state.selection.main.head;
+    // 「…して #あとで」のように前に空白があり、後ろが行末か空白なら、前の空白も一緒に消す
+    let from = a.from;
+    const line = state.doc.lineAt(from);
+    const after = state.doc.sliceString(head, Math.min(line.to, head + 1));
+    if (from > line.from && state.doc.sliceString(from - 1, from) === " " && (!after || after === " ")) from--;
+    this.close();
+    // 文字の入力ではないので、過去の入力からの予測は出さない
+    this.view.dispatch({ changes: { from, to: head }, selection: { anchor: from }, scrollIntoView: true });
+    this.opts.onPick(it.tag);
+    return true;
+  }
+
+  render(query: string) {
+    const a = this.active;
+    if (!a) return;
+    const list = h(
+      "div",
+      { class: "at-list" },
+      this.items.map((it, i) => {
+        const at = it.tag.toLowerCase().indexOf(query.toLowerCase());
+        const label = it.isNew
+          ? [h("span", { class: "pl-typed" }, "新しいタグ "), `#${it.tag}`]
+          : query && at >= 0
+            ? ["#", it.tag.slice(0, at), h("span", { class: "pl-typed" }, it.tag.slice(at, at + query.length)), it.tag.slice(at + query.length)]
+            : [`#${it.tag}`];
+        return h(
+          "div",
+          {
+            class: "at-item" + (i === this.selected ? " selected" : "") + (it.isNew ? " tag-new" : ""),
+            role: "option",
+            "aria-selected": String(i === this.selected),
+            onmousemove: () => {
+              if (this.selected !== i) {
+                this.selected = i;
+                this.render(query);
+              }
+            },
+            onclick: () => {
+              this.selected = i;
+              this.accept();
+            },
+          },
+          [h("span", { class: "at-label" }, label), h("span", { class: "at-detail" }, it.isNew ? "" : `${it.count} 件`)],
+        );
+      }),
+    );
+    if (!this.items.length) list.append(h("div", { class: "at-empty" }, "付けられるタグはありません（続けて名前を打つと新しいタグになります）"));
+    this.dom.replaceChildren(list, suggestFoot(this.enterAccepts ? "Enter 確定" : "↑↓ で選んで Enter"));
+    this.dom.hidden = false;
+    placeSuggest(this.view, this.dom, a.from, this.view.state.selection.main.head);
+  }
+
+  destroy() {
+    this.dom.remove();
+  }
+}
+
 export interface DraftEditor {
   view: EditorView;
   setDoc(text: string): void;
@@ -409,6 +603,18 @@ export function createEditor(parent: HTMLElement, opts: EditorOptions): DraftEdi
   /** ゴーストテキストが出ているか（区切りの直後の予測は一覧を開かずゴーストテキストだけを出す） */
   const ghostShown = () => !!ghostRef?.ghost;
   const hist = opts.history;
+  let tagRef: TagPopup | null = null;
+  const tagOpen = () => !!tagRef?.open;
+  const tagPopup = ViewPlugin.define((view) => {
+    tagRef = opts.tags ? new TagPopup(view, opts.tags) : null;
+    return {
+      update: (u: ViewUpdate) => tagRef?.update(u),
+      destroy: () => {
+        tagRef?.destroy();
+        tagRef = null;
+      },
+    };
+  });
   const histPopup = ViewPlugin.define((view) => {
     histRef = hist ? new HistoryPopup(view, hist) : null;
     return { update: (u: ViewUpdate) => histRef?.update(u), destroy: () => histRef?.destroy() };
@@ -471,7 +677,7 @@ export function createEditor(parent: HTMLElement, opts: EditorOptions): DraftEdi
       }
       find(): ShownGhost | null {
         const view = this.view;
-        if (!hist || !hist.ghostEnabled() || !this.typing || !view.hasFocus || view.composing || histRef?.open) return null;
+        if (!hist || !hist.ghostEnabled() || !this.typing || !view.hasFocus || view.composing || histRef?.open || tagRef?.open) return null;
         const sel = view.state.selection.main;
         if (!sel.empty) return null;
         const line = view.state.doc.lineAt(sel.head);
@@ -555,18 +761,33 @@ export function createEditor(parent: HTMLElement, opts: EditorOptions): DraftEdi
       { key: "Escape", run: (v) => (histOpen() ? (closeHistory(v), true) : ghostShown() ? (ghostRef!.dismiss(), true) : false) },
     ]),
   );
+  // # のタグの一覧が開いているときは、ほかの一覧より先にキーを受ける
+  const tagKeys = Prec.highest(
+    keymap.of([
+      { key: "ArrowDown", run: () => (tagOpen() ? (tagRef!.move(1), true) : false) },
+      { key: "ArrowUp", run: () => (tagOpen() ? (tagRef!.move(-1), true) : false) },
+      { key: "Enter", run: () => tagOpen() && tagRef!.enterAccepts && tagRef!.accept() },
+      { key: "Tab", run: () => (tagOpen() ? (tagRef!.accept(), true) : false) },
+      { key: "Escape", run: () => (tagOpen() ? (tagRef!.dismiss(), true) : false) },
+      // Ctrl+Space の一覧とは同時に出さない
+      { key: "Ctrl-Space", run: () => tagOpen() },
+      { key: "Ctrl-j", run: () => tagOpen() },
+    ]),
+  );
   // 折り返しは断片を切り替えても（setDoc で状態を作り直しても）引き継ぐ
   const wrapping = new Compartment();
   let wrap = opts.wrap ?? true;
   const wrapExt = () => (wrap ? EditorView.lineWrapping : []);
   const extensions = () => [
     history(),
+    tagKeys,
     completionKeys,
     keymap.of([...defaultKeymap.filter((b) => b.key !== "Mod-Enter"), ...historyKeymap]),
     wrapping.of(wrapExt()),
     placeholder("1 行目がタイトルになります。画像は貼り付けかドロップで添付できます"),
     titleLine,
     ...(opts.overlay ? [overlayMargin(opts.overlay)] : []),
+    tagPopup,
     histPopup,
     ghostPlugin,
     EditorView.updateListener.of((u) => {
@@ -590,8 +811,9 @@ export function createEditor(parent: HTMLElement, opts: EditorOptions): DraftEdi
       return view.state.doc.sliceString(s.from, s.to);
     },
     focus: () => view.focus(),
-    popupOpen: () => histOpen() || ghostShown(),
+    popupOpen: () => tagOpen() || histOpen() || ghostShown(),
     closePopup: () => {
+      tagRef?.close();
       histRef?.close();
       if (ghostShown()) ghostRef!.dismiss();
     },

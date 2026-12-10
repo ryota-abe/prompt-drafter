@@ -59,6 +59,19 @@ test("画面から作った断片がファイルになる", async () => {
   assert.equal(fs.existsSync(path.join(dir, `${f.id}.md`)), false);
 });
 
+test("使う人が消した断片はゴミ箱に移す（移せなければそのまま消す）", async () => {
+  const f = await api.call("createFragment", "要らない断片");
+  const trashed = await api.call("trashFragment", f.id);
+  // xvfb の下ではゴミ箱が使えないこともある。どちらでもファイルは保存先から消える
+  assert.equal(typeof trashed, "boolean");
+  assert.equal(fs.existsSync(path.join(dir, `${f.id}.md`)), false);
+});
+
+test("保存先のフォルダーを開くコマンドが失敗しない", async () => {
+  // xvfb の下ではファイルマネージャーが開かなくてもよい。コマンドが例外を出さないことだけを見る
+  await vscode.commands.executeCommand("promptMemo.openFolder");
+});
+
 exports.run = async function run() {
   let failed = 0;
   for (const t of tests) {

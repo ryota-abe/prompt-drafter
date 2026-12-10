@@ -1,6 +1,7 @@
 // VS Code 拡張の本体：画面（Webview）のタブ、画面からの呼び出し、ステータスバー、フォルダーの見張り。
 
 import * as fs from "node:fs";
+import * as path from "node:path";
 import * as vscode from "vscode";
 import { type Fragment, type Status, textToCopy } from "../ui/src/memo";
 import { MemoStore, memoFolder } from "./store";
@@ -85,10 +86,16 @@ function openPanel() {
   setupPanel(p);
 }
 
+/** 保存先のフォルダーをエクスプローラーで開く。
+ *  openExternal は file: の URL を百分率符号のまま渡すので、日本語を含むパスを Windows が見つけられない（0x2）。
+ *  VS Code の「エクスプローラーで表示」と同じ revealFileInOS を使い、パスのまま渡す。
+ *  フォルダーそのものを渡すと親のフォルダーが開くので、中に断片があれば最新のものを選んだ状態で開く。 */
 async function openFolder() {
   store.ensureDir();
   watchFolder();
-  await vscode.env.openExternal(vscode.Uri.file(store.dir));
+  const newest = store.list()[0];
+  const target = newest ? path.join(store.dir, `${newest.id}.md`) : store.dir;
+  await vscode.commands.executeCommand("revealFileInOS", vscode.Uri.file(target));
 }
 
 function setupPanel(p: vscode.WebviewPanel) {
@@ -146,6 +153,9 @@ const methods: Record<string, (...args: never[]) => unknown> = {
   setStatus: (id: string, status: Status) => store.setStatus(id, status),
   setTags: (id: string, tags: string[]) => store.setTags(id, tags),
   deleteFragment: (id: string) => store.delete(id),
+  // 使う人が消すときは OS のゴミ箱に移す（間違えて消しても戻せるように）
+  trashFragment: (id: string) =>
+    store.remove(id, (p) => Promise.resolve(vscode.workspace.fs.delete(vscode.Uri.file(p), { recursive: true, useTrash: true }))),
   copyFragment: async (id: string) => {
     const text = textToCopy(store.get(id).body);
     if (!text) throw new Error("本文が空です");
@@ -163,7 +173,7 @@ const methods: Record<string, (...args: never[]) => unknown> = {
 };
 
 /** 断片を変える呼び出し（ステータスバーの件数を数え直す） */
-const MUTATING = new Set(["createFragment", "setStatus", "deleteFragment", "updateBody"]);
+const MUTATING = new Set(["createFragment", "setStatus", "deleteFragment", "trashFragment", "updateBody"]);
 
 /** 画面から受けた呼び出し（統合テストで画面が動いたことを確かめるため。最新の 100 件） */
 const calls: string[] = [];

@@ -1,7 +1,7 @@
 import "./style.css";
 import { type Backend, type Fragment, createBackend, inVscode } from "./api";
 import { type DraftEditor, createEditor } from "./editor";
-import { archiveSvg, copySvg, h, revealWithMargin, timeEl, unarchiveSvg } from "./dom";
+import { archiveSvg, copySvg, h, revealWithMargin, timeEl, trashSvg, unarchiveSvg } from "./dom";
 import {
   DEFAULT_EDITOR_FONT_SIZE,
   DEFAULT_EDITOR_LINE_HEIGHT,
@@ -21,8 +21,8 @@ interface UiState {
   /** すべての断片（作業中もアーカイブも） */
   fragments: Fragment[];
   currentId: string | null;
-  /** 横の一覧に出す側 */
-  filter: "active" | "archived";
+  /** 一覧の下のアーカイブの折りたたみを開いているか */
+  archiveOpen: boolean;
   /** 一覧をタグで絞る。null はすべて、TAG_NONE はタグなし */
   tag: string | null;
   listHidden: boolean;
@@ -34,7 +34,7 @@ let editor: DraftEditor;
 const ui: UiState = {
   fragments: [],
   currentId: null,
-  filter: "active",
+  archiveOpen: false,
   tag: null,
   listHidden: false,
   menuOpen: false,
@@ -52,6 +52,8 @@ const dialogOpen = () => document.querySelector("dialog[open]") !== null;
 // 画面の設定のキー
 const GHOST_SETTING = "suggest_ghost";
 const WRAP_SETTING = "editor_wrap";
+const NAV_WIDTH_SETTING = "nav_width";
+const ARCHIVE_OPEN_SETTING = "archive_open";
 const EXCLUDES_SETTING = "suggest_excludes";
 
 const suggest = new SuggestIndex();
@@ -189,7 +191,6 @@ async function newFragment(body = "", open = true) {
   if (open && ui.tag && ui.tag !== TAG_NONE) f = (await guard(backend.setTags(f.id, [ui.tag]))) ?? f;
   upsert(f);
   if (open) {
-    ui.filter = "active";
     await selectFragment(f.id);
   } else {
     renderNav();
@@ -211,7 +212,8 @@ async function archive(id: string) {
   const f = await guard(backend.setStatus(id, "archived"));
   if (!f) return;
   upsert(f);
-  if (ui.currentId === id && ui.filter === "active") {
+  // 開いている断片をアーカイブしたら、次の作業中の断片を開く
+  if (ui.currentId === id) {
     const n = nextActive(id);
     if (n) await selectFragment(n.id, false);
     else await newFragment();
@@ -220,12 +222,59 @@ async function archive(id: string) {
   toast(`「${f.displayTitle}」をアーカイブしました`);
 }
 
-/** stay: 一覧のアーカイブ表示から戻すときは表示を切り替えない */
-async function unarchive(id: string, stay = false) {
+async function unarchive(id: string) {
   const f = await guard(backend.setStatus(id, "active"));
   if (f) upsert(f);
-  if (!stay) ui.filter = "active";
   render();
+}
+
+/** 削除を確かめてから、断片を消す（VS Code では OS のゴミ箱に移す） */
+function confirmTrash(id: string) {
+  const f = ui.fragments.find((x) => x.id === id);
+  if (!f) return;
+  const dlg = $<HTMLDialogElement>("#trash-confirm");
+  const images = f.attachments.length ? `添付した画像 ${f.attachments.length} 枚も一緒に消します。` : "";
+  $("#trash-message").textContent = `「${f.displayTitle}」を削除します。${images}`;
+  dlg.dataset.id = id;
+  dlg.returnValue = "";
+  dlg.showModal();
+  // 間違えて Enter で消さないよう、キャンセルを選んでおく
+  $("#trash-cancel").focus();
+}
+
+async function onTrashClosed() {
+  const dlg = $<HTMLDialogElement>("#trash-confirm");
+  const id = dlg.dataset.id ?? "";
+  if (dlg.returnValue === "delete" && id) await trashFragment(id);
+  else editor.focus();
+}
+
+async function trashFragment(id: string) {
+  await flushSave();
+  const f = ui.fragments.find((x) => x.id === id);
+  if (!f) return;
+  const trashed = await guard(backend.trashFragment(id));
+  if (trashed === null) return;
+  ui.fragments = ui.fragments.filter((x) => x.id !== id);
+  for (const a of f.attachments) imageUrls.delete(a.id);
+  // 開いていた断片を消したら、次の作業中の断片を開く
+  if (ui.currentId === id) {
+    ui.currentId = null;
+    const n = nextActive(id);
+    if (n) await selectFragment(n.id, false);
+    else await newFragment();
+  }
+  render();
+  editor.focus();
+  toast(trashed ? `「${f.displayTitle}」を削除しました（ゴミ箱から戻せます）` : `「${f.displayTitle}」を削除しました`);
+}
+
+/** アーカイブの折りたたみを開く・閉じる。開いた状態は覚えておく */
+function setArchiveOpen(open: boolean) {
+  if (ui.archiveOpen === open) return;
+  ui.archiveOpen = open;
+  renderNav();
+  guard(backend.setUiSetting(ARCHIVE_OPEN_SETTING, open ? "on" : "off"));
 }
 
 /** 本文をクリップボードにコピーする。アーカイブはしない */
@@ -282,7 +331,6 @@ async function loadFragments(focus = true) {
   ui.fragments = (await guard(backend.listFragments())) ?? [];
   const keep = ui.fragments.find((f) => f.id === ui.currentId && f.status === "active");
   const first = keep ?? ui.fragments.filter((f) => f.status === "active").sort((a, b) => b.updatedAt - a.updatedAt)[0];
-  ui.filter = "active";
   if (first) await selectFragment(first.id, focus);
   else await newFragment();
 }
@@ -298,6 +346,7 @@ function renderHeader() {
   arch.replaceChildren(archived ? unarchiveSvg(16) : archiveSvg(16));
   arch.setAttribute("aria-label", archived ? "作業中に戻す" : "アーカイブ");
   arch.title = archived ? "作業中に戻す" : "アーカイブ";
+  $("#trash-button").hidden = !f || isEmpty(f);
   $("#wrap-button").setAttribute("aria-pressed", String(wrapOn));
   renderMenu();
 }
@@ -346,50 +395,37 @@ function matchesTag(f: Fragment) {
   return f.tags.includes(ui.tag);
 }
 
-/** 使われているタグ（多い順、同じなら名前順） */
-function allTags(list = ui.fragments): string[] {
+/** 使われているタグと付いている断片の数（多い順、同じなら名前順） */
+function tagCounts(list = ui.fragments): { tag: string; count: number }[] {
   const count = new Map<string, number>();
   for (const f of list) if (!isEmpty(f)) for (const t of f.tags) count.set(t, (count.get(t) ?? 0) + 1);
-  return [...count.keys()].sort((a, b) => count.get(b)! - count.get(a)! || a.localeCompare(b, "ja"));
+  return [...count].map(([tag, n]) => ({ tag, count: n })).sort((a, b) => b.count - a.count || a.tag.localeCompare(b.tag, "ja"));
+}
+
+/** 使われているタグ（多い順、同じなら名前順） */
+function allTags(list = ui.fragments): string[] {
+  return tagCounts(list).map((t) => t.tag);
 }
 
 function renderNav() {
   const nav = $("#nav");
   nav.hidden = ui.listHidden;
+  $("#splitter").hidden = ui.listHidden;
   document.body.classList.toggle("list-hidden", ui.listHidden);
   const byNew = (a: Fragment, b: Fragment) => b.updatedAt - a.updatedAt;
   // 空の断片（新しく作って何も書いていないもの）は一覧に出さない
   const shown = ui.fragments.filter((f) => !isEmpty(f) || f.id === ui.currentId);
-  const counts = { active: 0, archived: 0 };
-  for (const f of shown) counts[f.status]++;
-  const inStatus = shown.filter((f) => f.status === ui.filter);
-  const list = inStatus.filter(matchesTag).sort(byNew);
+  const active = shown.filter((f) => f.status === "active");
+  const archived = shown.filter((f) => f.status === "archived");
 
   const head = h("div", { class: "nav-head" }, [
     h("button", { class: "nav-search", type: "button", onclick: () => openSwitcher() }, [h("span", {}, "検索"), h("kbd", {}, "Ctrl+P")]),
     h("button", { class: "icon-button nav-new", type: "button", "aria-label": "新しい断片（Ctrl+N）", title: "新しい断片（Ctrl+N）", onclick: () => newFragment() }, "＋"),
   ]);
 
-  // 状態の切り替え（件数つき）
-  const statusTab = (status: "active" | "archived", label: string) =>
-    h(
-      "button",
-      {
-        class: "status-tab",
-        type: "button",
-        "data-status": status,
-        "aria-pressed": String(ui.filter === status),
-        onclick: () => {
-          ui.filter = status;
-          renderNav();
-        },
-      },
-      [label, h("span", { class: "count" }, String(counts[status]))],
-    );
-  const tabs = h("div", { class: "status-tabs" }, [statusTab("active", "作業中"), statusTab("archived", "アーカイブ")]);
-
-  // タグで絞る（件数は今の状態の中で数える）
-  const tagCount = (t: string | null) => inStatus.filter((f) => (t === null ? true : t === TAG_NONE ? !f.tags.length : f.tags.includes(t))).length;
+  // タグで絞る。件数は作業中の断片で数える（アーカイブの件数は折りたたみの見出しに出す）
+  const hasTag = (f: Fragment, t: string | null) => (t === null ? true : t === TAG_NONE ? !f.tags.length : f.tags.includes(t));
+  const tagCount = (t: string | null) => active.filter((f) => hasTag(f, t)).length;
   const tagButton = (t: string | null, label: string) =>
     h(
       "button",
@@ -405,12 +441,14 @@ function renderNav() {
       },
       [label, h("span", { class: "count" }, String(tagCount(t)))],
     );
+  // アーカイブにだけ付いているタグも、アーカイブを絞れるよう出す
   const names = allTags(shown);
   if (ui.tag && ui.tag !== TAG_NONE && !names.includes(ui.tag)) names.push(ui.tag);
+  const anyUntagged = shown.some((f) => !f.tags.length);
   const tagRow = h("div", { class: "tag-filters", role: "group", "aria-label": "タグで絞る" }, [
     tagButton(null, "すべて"),
-    ...names.filter((t) => tagCount(t) || ui.tag === t).map((t) => tagButton(t, t)),
-    tagCount(TAG_NONE) || ui.tag === TAG_NONE ? tagButton(TAG_NONE, "タグなし") : null,
+    ...names.map((t) => tagButton(t, t)),
+    anyUntagged || ui.tag === TAG_NONE ? tagButton(TAG_NONE, "タグなし") : null,
   ]);
 
   // 行の右端にホバー（またはフォーカス）したときだけ出す操作
@@ -426,18 +464,36 @@ function renderNav() {
     const actions = [
       action(f, "コピー", copySvg(14), () => copyBody(f.id)),
       f.status === "archived"
-        ? action(f, "作業中に戻す", unarchiveSvg(14), () => unarchive(f.id, true))
+        ? action(f, "作業中に戻す", unarchiveSvg(14), () => unarchive(f.id))
         : action(f, "アーカイブ", archiveSvg(14), () => archive(f.id)),
+      action(f, "削除", trashSvg(14), () => confirmTrash(f.id)),
     ];
     return h("div", { class: "row" + (selected ? " selected" : ""), "data-id": f.id }, [btn, h("span", { class: "row-actions" }, actions)]);
   };
 
-  const body = h("div", { class: "nav-body" }, list.map(item));
-  if (!list.length) {
-    const empty = ui.tag !== null ? "このタグの断片はありません" : ui.filter === "active" ? "作業中の断片はありません" : "アーカイブはまだありません";
-    body.append(h("div", { class: "nav-empty" }, empty));
+  const activeRows = active.filter(matchesTag).sort(byNew);
+  const archivedRows = archived.filter(matchesTag).sort(byNew);
+  const body = h("div", { class: "nav-body" }, activeRows.map(item));
+  if (!activeRows.length) body.append(h("div", { class: "nav-empty" }, ui.tag !== null ? "このタグの作業中の断片はありません" : "作業中の断片はありません"));
+
+  // 作業中の下に、アーカイブを折りたたんで置く
+  const toggle = h(
+    "button",
+    {
+      class: "archive-toggle",
+      type: "button",
+      "aria-expanded": String(ui.archiveOpen),
+      onclick: () => setArchiveOpen(!ui.archiveOpen),
+    },
+    [h("span", { class: "chevron", "aria-hidden": "true" }, "▸"), "アーカイブ", h("span", { class: "count" }, String(archivedRows.length))],
+  );
+  const section = h("div", { class: "archive-section" + (ui.archiveOpen ? " open" : "") }, [toggle]);
+  if (ui.archiveOpen) {
+    section.append(h("div", { class: "archive-rows" }, archivedRows.map(item)));
+    if (!archivedRows.length) section.append(h("div", { class: "nav-empty" }, ui.tag !== null ? "このタグのアーカイブはありません" : "アーカイブはまだありません"));
   }
-  nav.replaceChildren(head, tabs, tagRow, body);
+  body.append(section);
+  nav.replaceChildren(head, tagRow, body);
 }
 
 // ---- 描画：エディタ周り ---------------------------------------------------------
@@ -760,9 +816,10 @@ async function openSwitchItem() {
   const it = switcher.items[switcher.selected];
   if (!it) return;
   closeSwitcher(false);
-  // 横の一覧も開いた断片の側（作業中／アーカイブ）に合わせる
-  ui.filter = it.fragment.status;
+  // アーカイブの断片なら、一覧で見えるよう折りたたみを開く
+  if (it.fragment.status === "archived") setArchiveOpen(true);
   await selectFragment(it.fragment.id);
+  revealWithMargin($("#nav").querySelector(".row.selected"));
 }
 
 function switcherKey(e: KeyboardEvent) {
@@ -898,6 +955,79 @@ function toggleWrap() {
   guard(backend.setUiSetting(WRAP_SETTING, wrapOn ? "on" : "off"));
 }
 
+// ---- 一覧の幅 ---------------------------------------------------------------
+
+/** 一覧の最小の幅と、本文の側に残す最小の幅（px） */
+const NAV_MIN = 200;
+const PANE_MIN = 320;
+/** 一覧の幅。null は既定（画面の幅に合わせる） */
+let navWidth: number | null = null;
+
+function clampNav(w: number) {
+  const max = Math.max(NAV_MIN, $("#main").clientWidth - PANE_MIN);
+  return Math.round(Math.min(max, Math.max(NAV_MIN, w)));
+}
+
+function applyNavWidth() {
+  const nav = $("#nav");
+  nav.style.flexBasis = navWidth === null ? "" : `${navWidth}px`;
+  const sp = $("#splitter");
+  sp.setAttribute("aria-valuemin", String(NAV_MIN));
+  sp.setAttribute("aria-valuenow", String(Math.round(nav.getBoundingClientRect().width)));
+  editor?.view.requestMeasure();
+}
+
+function setNavWidth(w: number | null, save = true) {
+  navWidth = w === null ? null : clampNav(w);
+  applyNavWidth();
+  if (save) guard(backend.setUiSetting(NAV_WIDTH_SETTING, navWidth === null ? "" : String(navWidth)));
+}
+
+async function loadArchiveOpen() {
+  ui.archiveOpen = (await backend.getUiSetting(ARCHIVE_OPEN_SETTING).catch(() => null)) === "on";
+}
+
+async function loadNavWidth() {
+  const v = Number(await backend.getUiSetting(NAV_WIDTH_SETTING).catch(() => null));
+  navWidth = v > 0 ? v : null;
+}
+
+function wireSplitter() {
+  const sp = $("#splitter");
+  const navNow = () => $("#nav").getBoundingClientRect().width;
+  sp.addEventListener("pointerdown", (e) => {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    sp.setPointerCapture(e.pointerId);
+    const startX = e.clientX;
+    const startW = navNow();
+    document.body.classList.add("resizing");
+    const move = (ev: PointerEvent) => setNavWidth(startW + ev.clientX - startX, false);
+    const up = () => {
+      sp.removeEventListener("pointermove", move);
+      sp.removeEventListener("pointerup", up);
+      sp.removeEventListener("pointercancel", up);
+      document.body.classList.remove("resizing");
+      setNavWidth(navWidth);
+    };
+    sp.addEventListener("pointermove", move);
+    sp.addEventListener("pointerup", up);
+    sp.addEventListener("pointercancel", up);
+  });
+  sp.addEventListener("dblclick", () => setNavWidth(null));
+  sp.addEventListener("keydown", (e) => {
+    const step = e.shiftKey ? 64 : 16;
+    if (e.key === "ArrowLeft") setNavWidth(navNow() - step);
+    else if (e.key === "ArrowRight") setNavWidth(navNow() + step);
+    else if (e.key === "Home") setNavWidth(NAV_MIN);
+    else if (e.key === "End") setNavWidth(Number.MAX_SAFE_INTEGER);
+    else return;
+    e.preventDefault();
+  });
+  // 窓を狭めたときも本文の側が潰れないよう、覚えた幅を収まる範囲で使う
+  window.addEventListener("resize", () => navWidth !== null && applyNavWidth());
+}
+
 // ---- キー操作 ---------------------------------------------------------------
 
 function onKey(e: KeyboardEvent) {
@@ -947,9 +1077,9 @@ function shell() {
   <div id="app">
     <header id="header">
       <button id="list-toggle" class="icon-button" type="button" aria-label="断片の一覧（Ctrl+B）" title="断片の一覧（Ctrl+B）">☰</button>
-      <span class="app-name">プロンプトメモ</span>
       <div class="spacer"></div>
       <button id="archive-button" class="icon-button" type="button"></button>
+      <button id="trash-button" class="icon-button" type="button" aria-label="削除" title="削除"></button>
       <button id="wrap-button" class="icon-button" type="button" aria-label="折り返し（Alt+Z）" title="折り返し（Alt+Z）">
         <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h18M3 12h15a3 3 0 0 1 0 6h-4M16 16l-2 2 2 2M3 18h7"></path></svg>
       </button>
@@ -964,6 +1094,7 @@ function shell() {
     </header>
     <div id="main">
       <nav id="nav" aria-label="断片の一覧"></nav>
+      <div id="splitter" role="separator" aria-orientation="vertical" aria-label="一覧の幅（ドラッグか ←→ で変える。ダブルクリックで元に戻す）" title="ドラッグで一覧の幅を変える（ダブルクリックで元に戻す）" tabindex="0"></div>
       <section id="pane">
         <div id="banner" class="banner" hidden></div>
         <div id="tagbar" class="tagbar" aria-label="タグ" hidden></div>
@@ -1019,6 +1150,18 @@ src/lib/auth.ts の refreshToken · 0O 1lI</div>
         </div>
       </form>
     </dialog>
+    <dialog id="trash-confirm" class="confirm">
+      <form method="dialog">
+        <h2>断片を削除しますか？</h2>
+        <p id="trash-message"></p>
+        <p class="hint">${inVscode ? "保存先のファイルは OS のゴミ箱に移します。" : ""}アーカイブと違って一覧にも検索にも残りません。</p>
+        <div class="dialog-actions">
+          <span class="spacer"></span>
+          <button id="trash-cancel" type="submit" value="cancel">キャンセル</button>
+          <button id="trash-ok" type="submit" value="delete" class="danger-fill">削除</button>
+        </div>
+      </form>
+    </dialog>
     <div id="toasts" aria-live="polite"></div>
   </div>`;
 }
@@ -1034,6 +1177,12 @@ function wire() {
     if (f.status === "archived") unarchive(f.id);
     else archive(f.id);
   };
+  $("#trash-button").replaceChildren(trashSvg(16));
+  $("#trash-button").onclick = () => {
+    const f = current();
+    if (f) confirmTrash(f.id);
+  };
+  $("#trash-confirm").addEventListener("close", onTrashClosed);
   $("#wrap-button").onclick = () => {
     toggleWrap();
     editor.focus();
@@ -1108,7 +1257,7 @@ async function main() {
   shell();
   backend = await createBackend();
   display = await loadDisplay();
-  await Promise.all([loadSuggestSettings(), loadWrap()]);
+  await Promise.all([loadSuggestSettings(), loadWrap(), loadNavWidth(), loadArchiveOpen()]);
   applyDisplay(display);
   document.body.classList.toggle("in-browser", !inVscode);
   document.body.classList.toggle("in-vscode", inVscode);
@@ -1121,8 +1270,18 @@ async function main() {
     },
     wrap: wrapOn,
     overlay: () => document.querySelector(".pane-float"),
+    tags: {
+      all: tagCounts,
+      current: () => current()?.tags ?? [],
+      onPick: (tag) => {
+        const f = current();
+        if (f && !f.tags.includes(tag)) setTags([...f.tags, tag]);
+      },
+    },
   });
   wire();
+  wireSplitter();
+  applyNavWidth();
   backend.onChanged(() => {
     flushSave().then(reloadFragments);
   });
