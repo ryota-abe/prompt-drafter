@@ -130,14 +130,12 @@ impl Store {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
-    /// ワークスペースの断片の添付（断片の ID → 添付した順の一覧）。
-    pub fn attachments_in_workspace(&self, workspace_id: &str) -> Result<HashMap<String, Vec<Attachment>>> {
-        let mut stmt = self.conn.prepare(
-            "SELECT a.id, a.fragment_id, a.position, a.mime, a.name, length(a.data), a.created_at
-             FROM attachments a JOIN fragments f ON f.id = a.fragment_id
-             WHERE f.workspace_id = ?1 ORDER BY a.position, a.created_at",
-        )?;
-        let rows = stmt.query_map([workspace_id], row_to_attachment)?;
+    /// すべての断片の添付（断片の ID → 添付した順の一覧）。
+    pub fn all_attachments(&self) -> Result<HashMap<String, Vec<Attachment>>> {
+        let mut stmt = self
+            .conn
+            .prepare(&format!("SELECT {COLS} FROM attachments ORDER BY position, created_at"))?;
+        let rows = stmt.query_map([], row_to_attachment)?;
         let mut out: HashMap<String, Vec<Attachment>> = HashMap::new();
         for a in rows {
             let a = a?;
@@ -154,35 +152,6 @@ impl Store {
             .ok_or_else(|| anyhow!("画像が見つかりません: {id}"))
     }
 
-    /// 断片の画像の中身を添付した順に（送信用）。
-    pub fn attachment_images(&self, fragment_id: &str) -> Result<Vec<(String, Vec<u8>)>> {
-        let mut stmt = self
-            .conn
-            .prepare("SELECT mime, data FROM attachments WHERE fragment_id = ?1 ORDER BY position, created_at")?;
-        let rows = stmt.query_map([fragment_id], |r| Ok((r.get(0)?, r.get(1)?)))?;
-        Ok(rows.collect::<rusqlite::Result<_>>()?)
-    }
-
-    /// `from` の添付を `to` に複製する（断片の複製）。
-    pub(crate) fn copy_attachments(&self, from: &str, to: &str) -> Result<()> {
-        let mut stmt = self
-            .conn
-            .prepare("SELECT position, mime, name, data FROM attachments WHERE fragment_id = ?1 ORDER BY position, created_at")?;
-        let rows = stmt
-            .query_map([from], |r| {
-                Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, Option<String>>(2)?, r.get::<_, Vec<u8>>(3)?))
-            })?
-            .collect::<rusqlite::Result<Vec<_>>>()?;
-        let now = now_ms();
-        for (position, mime, name, data) in rows {
-            self.conn.execute(
-                "INSERT INTO attachments(id, fragment_id, position, mime, name, data, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-                params![uuid::Uuid::new_v4().to_string(), to, position, mime, name, data, now],
-            )?;
-        }
-        Ok(())
-    }
-
     fn touch_updated(&self, fragment_id: &str) -> Result<()> {
         // 同じミリ秒に続けて変えても、更新時刻は必ず進める（読み込みの統合で新しい方を見分けるため）
         self.conn.execute(
@@ -197,7 +166,7 @@ impl Store {
 mod tests {
     use super::*;
 
-    pub(crate) const PNG: &[u8] = b"\x89PNG\r\n\x1a\n0000";
+    const PNG: &[u8] = b"\x89PNG\r\n\x1a\n0000";
     const JPEG: &[u8] = &[0xFF, 0xD8, 0xFF, 0xE0, 0, 0];
 
     #[test]
@@ -215,8 +184,8 @@ mod tests {
     #[test]
     fn add_list_remove() {
         let s = Store::open_in_memory().unwrap();
-        let f = s.create_fragment("ws", "").unwrap();
-        let other = s.create_fragment("other", "x").unwrap();
+        let f = s.create_fragment("").unwrap();
+        let other = s.create_fragment("x").unwrap();
         let a = s.add_attachment(&f.id, Some(" shot.png "), PNG).unwrap();
         let b = s.add_attachment(&f.id, None, JPEG).unwrap();
         s.add_attachment(&other.id, None, PNG).unwrap();
@@ -225,11 +194,11 @@ mod tests {
         assert!(s.get_fragment(&f.id).unwrap().updated_at > f.updated_at);
 
         assert_eq!(s.attachments(&f.id).unwrap(), vec![a.clone(), b.clone()]);
-        let by_ws = s.attachments_in_workspace("ws").unwrap();
-        assert_eq!(by_ws.len(), 1);
-        assert_eq!(by_ws[&f.id], vec![a.clone(), b.clone()]);
+        let all = s.all_attachments().unwrap();
+        assert_eq!(all.len(), 2);
+        assert_eq!(all[&f.id], vec![a.clone(), b.clone()]);
+        assert_eq!(all[&other.id].len(), 1);
         assert_eq!(s.attachment_data(&b.id).unwrap(), ("image/jpeg".to_string(), JPEG.to_vec()));
-        assert_eq!(s.attachment_images(&f.id).unwrap().len(), 2);
 
         let before = s.get_fragment(&f.id).unwrap().updated_at;
         assert_eq!(s.remove_attachment(&a.id).unwrap(), f.id);
@@ -245,7 +214,7 @@ mod tests {
     #[test]
     fn limits_count_and_format() {
         let s = Store::open_in_memory().unwrap();
-        let f = s.create_fragment("ws", "").unwrap();
+        let f = s.create_fragment("").unwrap();
         for _ in 0..MAX_ATTACHMENTS {
             s.add_attachment(&f.id, None, PNG).unwrap();
         }
@@ -254,18 +223,14 @@ mod tests {
     }
 
     #[test]
-    fn duplicate_and_delete_follow_fragment() {
+    fn delete_follows_fragment() {
         let s = Store::open_in_memory().unwrap();
-        let f = s.create_fragment("ws", "本文").unwrap();
+        let f = s.create_fragment("本文").unwrap();
+        let g = s.create_fragment("別").unwrap();
         s.add_attachment(&f.id, Some("a.png"), PNG).unwrap();
-        let dup = s.duplicate(&f.id).unwrap();
-        let copied = s.attachments(&dup.id).unwrap();
-        assert_eq!(copied.len(), 1);
-        assert_eq!(copied[0].name.as_deref(), Some("a.png"));
-        assert_ne!(copied[0].id, s.attachments(&f.id).unwrap()[0].id);
-
+        s.add_attachment(&g.id, None, PNG).unwrap();
         s.delete_fragment(&f.id).unwrap();
         assert!(s.attachments(&f.id).unwrap().is_empty());
-        assert_eq!(s.attachments(&dup.id).unwrap().len(), 1);
+        assert_eq!(s.attachments(&g.id).unwrap().len(), 1);
     }
 }

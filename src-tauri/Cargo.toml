@@ -1,12 +1,12 @@
 [package]
-name = "prompt-drafter"
-description = "Hotkey-summoned prompt drafting tool"
+name = "prompt-memo"
+description = "Hotkey-summoned memo for prompts"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 
 [lib]
-name = "prompt_drafter_lib"
+name = "prompt_memo_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
 [build-dependencies]
@@ -25,7 +25,3 @@ tauri-plugin-global-shortcut = "2"
 
 [dev-dependencies]
 tempfile = "3"
-
-[target."cfg(windows)".dependencies]
-# 更新の確認とダウンロード（Windows だけ。TLS は OS の schannel、プロキシは OS の設定を使う）
-reqwest = { version = "0.13", default-features = false, features = ["blocking", "native-tls", "system-proxy"] }

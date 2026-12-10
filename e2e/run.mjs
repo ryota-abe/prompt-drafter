@@ -44,213 +44,74 @@ async function test(name, fn) {
   }
 }
 
-const doc = (page) => page.evaluate(() => document.querySelector(".cm-content").innerText);
-
-await test("@c でコミットを検索してチップを挿入する", async (page) => {
-  await page.click(".cm-content");
-  await page.keyboard.press("Control+End");
-  await page.keyboard.type("@c 冪等");
-  await page.waitForSelector(".at-item");
-  const labels = await page.$$eval(".at-item .at-label", (els) => els.map((e) => e.textContent));
-  assert.deepEqual(labels, ["9f8e7d6"]);
-  await page.keyboard.press("Enter");
-  await page.waitForSelector(".at-popup", { state: "hidden" });
-  assert.ok((await doc(page)).includes("ただし 9f8e7d6"));
-  assert.equal(await page.locator(".cm-content .chip", { hasText: "9f8e7d6" }).count(), 1);
-});
-
-await test("@c はコミットを git log --graph のようなツリーで出す", async (page) => {
-  await page.click(".cm-content");
-  await page.keyboard.press("Control+End");
-  await page.keyboard.type("@c ");
-  await page.waitForSelector(".at-item.graph-row");
-  const sections = await page.$$eval(".at-section", (els) => els.map((e) => e.textContent));
-  assert.ok(sections.includes("コミット · api") && sections.includes("コミット · web"), String(sections));
-  const rows = await page.$$eval(".at-item.graph-row", (els) =>
-    els.map((e) => ({
-      label: e.querySelector(".at-label").textContent,
-      refs: [...e.querySelectorAll(".ref-badge")].map((b) => b.textContent),
-      lanes: Number(e.querySelector("svg.graph").getAttribute("width")) / 12,
-      merge: !!e.querySelector(".g-merge"),
-    })),
-  );
-  // 履歴の順（マージ → 両側 → 分岐元）。マージは 2 列に分かれる
-  assert.deepEqual(rows.slice(0, 4).map((r) => r.label), ["e1f2a3b", "a1b2c3d", "9f8e7d6", "c0c1c2c"]);
-  assert.deepEqual(rows[0].refs, ["main"]);
-  assert.equal(rows[0].merge, true);
-  assert.deepEqual(rows.map((r) => r.lanes).slice(0, 5), [2, 2, 2, 2, 2]);
-  assert.deepEqual(rows[3].refs, ["v0.1.0"]);
-  // 絞り込んでも一致したもの同士を線でつなぐ
-  await page.keyboard.type("リトライ");
-  await page.waitForFunction(() => [...document.querySelectorAll(".at-section")].some((e) => e.textContent.includes("メッセージで一致")));
-  const labels = await page.$$eval(".at-item.graph-row .at-label", (els) => els.map((e) => e.textContent));
-  assert.deepEqual(labels, ["a1b2c3d", "9f8e7d6", "4c5d6e7"]);
-});
-
-await test("←→ で種類を切り替え、Tab でも確定し、Esc で閉じる（Ctrl+Space の一覧と同じ操作）", async (page) => {
-  await page.click(".cm-content");
-  await page.keyboard.press("Control+End");
-  await page.mouse.move(0, 0);
-  await page.keyboard.type("@");
-  await page.waitForSelector(".ref-popup .at-item");
-  // 「すべて」のあいだは種類のタブとキーの案内を出さず、マウスを載せたときだけ出す
-  assert.equal(await page.isVisible(".ref-popup .at-tabs"), false);
-  assert.equal(await page.isVisible(".ref-popup .at-foot"), false);
-  assert.equal(await page.textContent(".ref-popup .at-tab.on"), "すべて");
-  await page.keyboard.press("ArrowRight");
-  await page.waitForFunction(() => document.querySelector(".ref-popup .at-tab.on")?.textContent === "b ブランチ");
-  assert.ok((await doc(page)).endsWith("@b "));
-  // 種類で絞っているあいだはタブを出す
-  assert.equal(await page.isVisible(".ref-popup .at-tabs"), true);
-  await page.keyboard.press("ArrowLeft");
-  await page.waitForFunction(() => document.querySelector(".ref-popup .at-tab.on")?.textContent === "すべて");
-  await page.keyboard.press("ArrowLeft");
-  await page.waitForFunction(() => document.querySelector(".ref-popup .at-tab.on")?.textContent === "n 断片");
-  await page.keyboard.press("ArrowRight");
-  await page.keyboard.press("ArrowRight");
-  await page.waitForFunction(() => document.querySelector(".ref-popup .at-tab.on")?.textContent === "b ブランチ");
-  await page.keyboard.press("Escape");
-  await page.waitForSelector(".ref-popup", { state: "hidden" });
-  // 閉じても文字はそのまま
-  assert.ok((await doc(page)).endsWith("@b "));
-  // Ctrl+Space で開き直し、Tab で確定する
-  await page.keyboard.press("Control+Space");
-  await page.waitForSelector(".ref-popup .at-item");
-  const first = await page.textContent(".ref-popup .at-item.selected .at-label");
-  const before = await page.locator(".cm-content .chip", { hasText: first }).count();
-  await page.keyboard.press("Tab");
-  await page.waitForSelector(".ref-popup", { state: "hidden" });
-  assert.equal(await page.locator(".cm-content .chip", { hasText: first }).count(), before + 1);
-  assert.ok(!(await doc(page)).includes("@b"));
-});
-
-await test("@・/ の一覧と Ctrl+Space の一覧を同時に出さない", async (page) => {
-  const shown = () => page.$$eval(".at-popup:not([hidden])", (els) => els.map((e) => (e.classList.contains("ref-popup") ? "ref" : e.classList.contains("hist-popup") ? "hist" : "predict")));
-  await page.click(".cm-content");
-  await page.keyboard.press("Control+End");
-  await page.keyboard.press("Enter");
-  // Ctrl+Space の一覧を開いたまま / や @ を打つと、そちらに切り替える
-  await page.keyboard.press("Control+Space");
-  await page.waitForSelector(".hist-popup:not([hidden])");
-  await page.keyboard.type("/rev");
-  await page.waitForSelector(".ref-popup .at-item");
-  assert.deepEqual(await shown(), ["ref"]);
-  await page.keyboard.press("Escape");
-  await page.waitForSelector(".ref-popup", { state: "hidden" });
-  // Esc で閉じたあとの Ctrl+Space は、/ の一覧を開き直す（過去の入力の一覧は出さない）
-  await page.keyboard.press("Control+Space");
-  await page.waitForSelector(".ref-popup .at-item");
-  assert.deepEqual(await shown(), ["ref"]);
-  await page.keyboard.press("Escape");
-  await page.keyboard.press("Enter");
-  await page.keyboard.press("Control+Space");
-  await page.waitForSelector(".hist-popup:not([hidden])");
-  await page.keyboard.type("@");
-  await page.waitForSelector(".ref-popup .at-item");
-  assert.deepEqual(await shown(), ["ref"]);
-  await page.keyboard.press("Escape");
-  // 該当するスキルがない / で Ctrl+Space を押すと、/ の一覧に「候補がありません」と出す
-  await page.keyboard.press("Enter");
-  await page.keyboard.type("/zzz");
-  await page.waitForTimeout(150);
-  assert.deepEqual(await shown(), []);
-  await page.keyboard.press("Control+Space");
-  await page.waitForSelector(".ref-popup .at-empty");
-  assert.deepEqual(await shown(), ["ref"]);
-});
-
-await test("/ でスキルを検索し、スラッシュ付きで挿入する", async (page) => {
-  await page.click(".cm-content");
-  await page.keyboard.press("Control+End");
-  await page.keyboard.type(" /rev");
-  await page.waitForSelector(".at-item");
-  const labels = await page.$$eval(".at-item .at-label", (els) => els.map((e) => e.textContent));
-  assert.deepEqual(labels, ["/review"]);
-  assert.equal(await page.textContent(".at-tab.on"), "s スキル");
-  await page.keyboard.press("Enter");
-  await page.waitForSelector(".at-popup", { state: "hidden" });
-  assert.equal(await page.locator(".cm-content .chip", { hasText: "/review" }).count(), 1);
-  // 送る文字列もスラッシュ付き
-  await page.keyboard.press("Control+Shift+Enter");
-  await page.waitForSelector(".toast");
-  const sent = await page.evaluate(() => window.__mockSent);
-  assert.ok(sent[0].text.trimEnd().endsWith(" /review"), sent[0].text);
-});
-
-await test("語の途中の / や、該当するスキルがない / では候補を出さない", async (page) => {
-  await page.click(".cm-content");
-  await page.keyboard.press("Control+End");
-  await page.keyboard.type(" src/lib");
-  await page.waitForTimeout(150);
-  assert.equal(await page.isVisible(".at-popup"), false);
-  await page.keyboard.type(" /zzz");
-  await page.waitForTimeout(150);
-  assert.equal(await page.isVisible(".at-popup"), false);
-  // 隠れているポップアップに Enter を取られない
-  await page.keyboard.press("Enter");
-  await page.keyboard.type("次の行");
-  assert.ok((await doc(page)).includes("/zzz\n次の行"));
-});
-
-await test("Shift+Enter で挿入と同時に断片として保存する", async (page) => {
-  await page.click(".cm-content");
-  await page.keyboard.press("Control+End");
-  await page.keyboard.type("@b login");
-  await page.waitForSelector(".at-item");
-  const before = await page.locator("#nav .row").count();
-  await page.keyboard.press("Shift+Enter");
-  await page.waitForFunction((n) => document.querySelectorAll("#nav .row").length === n + 1, before);
-  assert.ok((await doc(page)).includes("feature/login"));
-});
-
 const selectedTitle = (page) => page.textContent("#nav .row.selected .row-title");
+const copied = (page) => page.evaluate(() => window.__mockCopied);
+const archiveCount = async (page) => Number((await page.textContent(".nav-filter")).match(/\d+/)[0]);
 
-await test("Ctrl+Enter で送信してアーカイブし、次の断片を開く", async (page) => {
-  const title = await selectedTitle(page);
-  assert.equal(title, "auth.ts のトークン更新を修正");
+await test("Ctrl+Enter で本文をコピーする。アーカイブはしない", async (page) => {
+  assert.equal(await selectedTitle(page), "認証のトークン更新を修正");
   await page.click(".cm-content");
   await page.keyboard.press("Control+Enter");
-  await page.waitForSelector(".toast");
-  const sent = await page.evaluate(() => window.__mockSent);
-  assert.equal(sent.length, 1);
-  // 1行目（タイトル）も本文の一部として送る
-  assert.ok(sent[0].text.startsWith("auth.ts のトークン更新を修正\n\nauth.ts の refreshToken を feature/login"));
-  assert.equal(sent[0].keep, false);
-  assert.notEqual(await selectedTitle(page), title);
-  assert.ok((await page.textContent(".nav-filter")).includes("アーカイブ 4"));
+  await page.waitForSelector(".toast:has-text('コピーしました')");
+  // 1行目（タイトル）も本文の一部としてコピーする。末尾の空白は除く
+  assert.deepEqual(await copied(page), [
+    "認証のトークン更新を修正\n\nsrc/lib/auth.ts の refreshToken を feature/login の変更に合わせて修正してください。\nただし",
+  ]);
+  assert.equal(await selectedTitle(page), "認証のトークン更新を修正");
+  assert.equal(await archiveCount(page), 4);
+  // ボタンでもコピーできる
+  await page.click("#copy-main");
+  await page.waitForFunction(() => window.__mockCopied.length === 2);
 });
 
-await test("Ctrl+Shift+Enter は残して送信する", async (page) => {
+await test("前後の空行はコピーしない。本文が空なら知らせる", async (page) => {
   await page.click(".cm-content");
-  await page.keyboard.press("Control+Shift+Enter");
-  await page.waitForSelector(".toast");
-  const sent = await page.evaluate(() => window.__mockSent);
-  assert.equal(sent[0].keep, true);
-  assert.ok((await page.textContent(".nav-filter")).includes("アーカイブ 3"));
+  await page.keyboard.press("Control+n");
+  await page.keyboard.insertText("\n\n  字下げした1行目\n2行目\n\n");
+  await page.keyboard.press("Control+Enter");
+  await page.waitForFunction(() => window.__mockCopied.length === 1);
+  assert.deepEqual(await copied(page), ["  字下げした1行目\n2行目"]);
+  await page.keyboard.press("Control+a");
+  await page.keyboard.press("Delete");
+  await page.keyboard.press("Control+Enter");
+  await page.waitForSelector(".toast.error:has-text('本文が空です')");
+  assert.equal((await copied(page)).length, 1);
 });
 
-await test("一覧の行のホバーアイコンでアーカイブ・ピン留めする", async (page) => {
+await test("ヘッダーのボタンでアーカイブして次の断片を開き、開いたアーカイブは作業中に戻せる", async (page) => {
+  const title = await selectedTitle(page);
+  await page.click("#archive-button");
+  await page.waitForSelector(".toast:has-text('アーカイブしました')");
+  assert.notEqual(await selectedTitle(page), title);
+  assert.equal(await archiveCount(page), 5);
+  // アーカイブの一覧から開くと、作業中に戻すボタンとお知らせを出す
+  await page.click(".nav-filter");
+  await page.locator("#nav .row", { hasText: title }).locator(".row-main").click();
+  assert.equal(await page.isVisible("#banner"), true);
+  assert.equal(await page.getAttribute("#archive-button", "aria-label"), "作業中に戻す");
+  await page.click("#banner button:has-text('作業中に戻す')");
+  await page.waitForSelector("#banner", { state: "hidden" });
+  assert.ok((await page.textContent(".nav-filter")).startsWith("アーカイブ 4"));
+  assert.equal(await selectedTitle(page), title);
+});
+
+await test("一覧の行のホバーアイコンでコピー・アーカイブする", async (page) => {
   const rowCount = () => page.evaluate(() => document.querySelectorAll("#nav .row").length);
-  const archiveCount = async () => Number((await page.textContent(".nav-filter")).match(/\d+/)[0]);
   const n = await rowCount();
-  const a = await archiveCount();
   const row = page.locator("#nav .row").nth(1);
+  const title = await row.locator(".row-title").textContent();
   const archiveBtn = row.locator(".row-action[title=アーカイブ]");
   assert.equal(await archiveBtn.isVisible(), false);
   await row.hover();
   assert.equal(await archiveBtn.isVisible(), true);
+  // コピーは開かずにできる
+  await row.locator(".row-action[title=コピー]").click();
+  await page.waitForFunction(() => window.__mockCopied.length === 1);
+  assert.ok((await copied(page))[0].startsWith(title));
+  assert.notEqual(await selectedTitle(page), title);
   await archiveBtn.click();
   await page.waitForFunction((n) => document.querySelectorAll("#nav .row").length === n - 1, n);
-  assert.equal(await archiveCount(), a + 1);
-
-  const last = page.locator("#nav .row").last();
-  const id = await last.getAttribute("data-id");
-  await last.hover();
-  await last.locator(".row-action[title=ピン留め]").click();
-  const pinned = page.locator(`#nav .row[data-id="${id}"]`);
-  await pinned.hover();
-  assert.equal(await pinned.locator(".row-action[aria-pressed=true]").getAttribute("title"), "ピン留めを外す");
-  assert.ok((await page.textContent("#nav .nav-body")).startsWith("ピン留め"));
+  assert.equal(await archiveCount(page), 5);
 });
 
 await test("アーカイブ一覧のホバーアイコンで作業中に戻す", async (page) => {
@@ -282,7 +143,7 @@ await test("Ctrl+P は既定で作業中とアーカイブを混ぜて探し、T
   assert.equal(await pill(), "すべて");
   assert.ok((await sections()).includes("作業中"));
   assert.ok((await sections()).includes("アーカイブ"));
-  await page.keyboard.type("送信済み");
+  await page.keyboard.type("使い終えた");
   assert.deepEqual(await sections(), ["アーカイブ"]);
   await page.keyboard.press("Tab");
   assert.equal(await pill(), "作業中");
@@ -294,7 +155,7 @@ await test("Ctrl+P は既定で作業中とアーカイブを混ぜて探し、T
   // アーカイブの断片を開くと、横の一覧もアーカイブ側に切り替わる
   await page.keyboard.press("Enter");
   await page.waitForSelector("#switcher", { state: "hidden" });
-  assert.ok((await selectedTitle(page)).startsWith("送信済みのプロンプト"));
+  assert.ok((await selectedTitle(page)).startsWith("使い終えたプロンプト"));
   assert.ok((await page.textContent(".nav-filter")).includes("作業中に戻る"));
 });
 
@@ -309,13 +170,16 @@ await test("Ctrl+P の一覧も2段で、短い断片の2段目は日時だけ�
   assert.equal(await meta.textContent(), await meta.locator("time").textContent());
 });
 
-await test("Ctrl+P の「最近コピーしたもの」から断片を作る", async (page) => {
+await test("Ctrl+P の一覧で Ctrl+Enter を押すと、開かずにコピーする", async (page) => {
   await page.click(".cm-content");
+  const title = await selectedTitle(page);
   await page.keyboard.press("Control+p");
-  await page.waitForSelector(".switch-item.clip");
-  await page.keyboard.press("Enter");
+  await page.waitForSelector("#switch-input:focus");
+  await page.keyboard.type("使い終えたプロンプト 2");
+  await page.keyboard.press("Control+Enter");
   await page.waitForSelector("#switcher", { state: "hidden" });
-  assert.ok((await doc(page)).startsWith("TypeError"));
+  assert.deepEqual(await copied(page), ["使い終えたプロンプト 2"]);
+  assert.equal(await selectedTitle(page), title);
 });
 
 await test("Ctrl+Shift+S で選択範囲を新しい断片にする", async (page) => {
@@ -396,9 +260,24 @@ await test("Alt+Z とヘッダーのボタンで折り返しをその場で切�
 
 const editorFont = (page) => page.evaluate(() => getComputedStyle(document.querySelector("#editor .cm-scroller")).fontFamily);
 
+await test("ホットキーで呼び出すとエディタにフォーカスし、開いていた検索は閉じる", async (page) => {
+  await page.click(".cm-content");
+  await page.keyboard.press("Control+p");
+  await page.waitForSelector("#switch-input:focus");
+  await page.evaluate(() => window.__mockSummon());
+  await page.waitForSelector("#switcher", { state: "hidden" });
+  assert.equal(await page.evaluate(() => document.activeElement?.classList.contains("cm-content")), true);
+});
+
+await test("ホットキーを登録できなかったら知らせる", async (page) => {
+  await page.addInitScript(() => (window.__mockHotkeyProblem = "ホットキー Ctrl+Alt+Space を登録できませんでした"));
+  await page.reload();
+  await page.waitForSelector(".toast.error:has-text('登録できませんでした')");
+});
+
 async function openDisplay(page) {
-  await page.click("#ws-button");
-  await page.click("#ws-menu .menu-item:has-text('表示設定')");
+  await page.click("#menu-button");
+  await page.click("#open-display");
   await page.waitForSelector("#display[open]");
 }
 
@@ -420,17 +299,14 @@ await test("表示設定でエディタのフォントを選び、既定のフ�
 });
 
 const editorSize = (page) => page.evaluate(() => getComputedStyle(document.querySelector("#editor .cm-editor")).fontSize);
-const chipSize = (page) => page.evaluate(() => parseFloat(getComputedStyle(document.querySelector("#editor .chip")).fontSize));
 
-await test("表示設定でエディタの文字サイズを変え、チップも合わせて大きくする", async (page) => {
+await test("表示設定でエディタの文字サイズを変える", async (page) => {
   assert.equal(await editorSize(page), "14px");
-  const chipBefore = await chipSize(page);
   await openDisplay(page);
   await page.selectOption("#editor-font-size", "18");
   await page.click("#display button[type=submit]");
   await page.waitForSelector("#display", { state: "hidden" });
   assert.equal(await editorSize(page), "18px");
-  assert.ok((await chipSize(page)) > chipBefore);
   // UI の他の部分は変えない
   assert.equal(await page.evaluate(() => getComputedStyle(document.body).fontSize), "13px");
   await openDisplay(page);
@@ -476,31 +352,33 @@ await test("表示設定でエディタの行の高さを変える", async (page
 });
 
 await test("データを書き出し、別の PC で書いた断片を読み込む", async (page) => {
-  await page.click("#ws-button");
+  await page.click("#menu-button");
   await page.click("#export-data");
   await page.waitForSelector(".toast", { hasText: "書き出しました" });
   const files = await page.evaluate(() => window.__mockFiles);
   const [name] = Object.keys(files);
-  assert.match(name, /^prompt-drafter-\d{8}\.json$/);
+  assert.match(name, /^prompt-memo-\d{8}\.json$/);
   const data = JSON.parse(files[name]);
-  assert.equal(data.format, "prompt-drafter-export");
-  assert.equal(data.workspaces[0].name, "決済リニューアル");
+  assert.equal(data.format, "prompt-memo-export");
+  assert.equal(data.version, 1);
   assert.ok(data.fragments.some((f) => f.body.startsWith("決済Webhookの再送設計\n")));
+  // アーカイブした断片も書き出す
+  assert.ok(data.fragments.some((f) => f.status === "archived"));
 
   // 別の PC で断片を1つ足したファイルにする
   const t = Date.now();
-  data.fragments.push({ ...data.fragments[0], id: "from-other-pc", body: "別の PC で書いた断片\n向こうで書いた", pinned: false, status: "active", createdAt: t, updatedAt: t });
+  data.fragments.push({ id: "from-other-pc", body: "別の PC で書いた断片\n向こうで書いた", status: "active", createdAt: t, updatedAt: t });
   await page.evaluate(([n, text]) => (window.__mockFiles[n] = text), [name, JSON.stringify(data)]);
 
   const before = await page.locator("#nav .row").count();
-  await page.click("#ws-button");
+  await page.click("#menu-button");
   await page.click("#import-data");
   await page.waitForSelector(".toast", { hasText: "断片 1 件を追加しました" });
   assert.equal(await page.locator("#nav .row").count(), before + 1);
   assert.equal(await page.locator("#nav .row", { hasText: "別の PC で書いた断片" }).count(), 1);
 
   // もう一度読み込んでも増えない
-  await page.click("#ws-button");
+  await page.click("#menu-button");
   await page.click("#import-data");
   await page.waitForSelector(".toast", { hasText: "新しいデータはありませんでした" });
   assert.equal(await page.locator("#nav .row").count(), before + 1);
@@ -608,7 +486,7 @@ await test("打ちかけの文節の続きは一覧に並べ、↑↓ で選ん�
   assert.ok((await text(page)).endsWith("\nfix/typo にマージして、\n" + second), await text(page));
 });
 
-await test("ゴーストテキストは行の途中や @ 補完の最中には出さない。カーソルを動かしただけでも出さない", async (page) => {
+await test("ゴーストテキストは行の途中には出さない。カーソルを動かしただけでも出さない", async (page) => {
   await freshFragment(page);
   await page.keyboard.type("現状");
   assert.ok(await ghost(page));
@@ -624,11 +502,6 @@ await test("ゴーストテキストは行の途中や @ 補完の最中には�
   await page.keyboard.press("Backspace");
   await page.keyboard.type("状");
   assert.ok(await ghost(page));
-  await page.keyboard.press("ArrowDown");
-  await page.keyboard.press("Backspace");
-  await page.keyboard.type(" @b ma");
-  await page.waitForSelector(".at-item");
-  assert.equal(await ghost(page), null);
 });
 
 await test("改行した行頭では、前の行の終わりを見て次の行の最初の文節を出す", async (page) => {
@@ -656,7 +529,7 @@ await test("改行した行頭では、前の行の終わりを見て次の行�
   assert.equal(await ghost(page), null);
 });
 
-await test("https:// を省いて打った URL をクリップボード履歴から補完する", async (page) => {
+await test("アーカイブした断片の URL も、https:// を省いて打って補完する", async (page) => {
   await freshFragment(page);
   await page.keyboard.type("github.com/ex");
   assert.equal(await ghost(page), "ample/infra/pull/42");
@@ -792,11 +665,11 @@ await test("上下キーで端に着く前にスクロールし、カーソル�
   assert.ok((await gap()).above >= line * 1.5, `上に ${line * 2}px ほど残す: ${JSON.stringify(await gap())}`);
 });
 
-await test("長い文章を打ち進めても、打っている行が送信ボタンに隠れない", async (page) => {
+await test("長い文章を打ち進めても、打っている行がコピーのボタンに隠れない", async (page) => {
   await page.click(".cm-content");
   await page.keyboard.press("Control+a");
   await page.keyboard.press("Delete");
-  const long = "これは長い文章です。右下の送信ボタンの下まで届くように長くしておきます。";
+  const long = "これは長い文章です。右下のコピーのボタンの下まで届くように長くしておきます。";
   for (let i = 0; i < 30; i++) await page.keyboard.insertText(`${i + 1}行目：${long}\n`);
   await page.keyboard.type(`最後の行：${long}`);
   await page.waitForTimeout(50);
@@ -805,19 +678,22 @@ await test("長い文章を打ち進めても、打っている行が送信ボ�
     const cursor = getSelection().getRangeAt(0).getClientRects()[0] ?? getSelection().focusNode.parentElement.getBoundingClientRect();
     return { buttonTop: btn.top, cursorBottom: cursor.bottom };
   });
-  assert.ok(s.cursorBottom <= s.buttonTop, `カーソルの行が送信ボタンより上にある: ${JSON.stringify(s)}`);
+  assert.ok(s.cursorBottom <= s.buttonTop, `カーソルの行がコピーのボタンより上にある: ${JSON.stringify(s)}`);
 });
 
 await test("一覧の上下キーでも端に着く前にスクロールする", async (page) => {
-  await page.click(".cm-content");
-  await page.keyboard.press("Control+End");
-  await page.keyboard.type("@");
-  await page.waitForSelector(".at-item");
-  const n = await page.locator(".at-popup .at-item").count();
+  await freshFragment(page);
+  const words = Array.from({ length: 30 }, (_, i) => `word${String.fromCharCode(97 + (i % 26))}${i}`).join(" ");
+  await page.keyboard.insertText(words + "\n");
+  // マウスが一覧に載るとキーの案内が出て一覧の高さが変わるので、外しておく
+  await page.mouse.move(600, 20);
+  await page.keyboard.press("Control+Space");
+  await page.waitForSelector(".hist-popup .at-item");
+  const n = await page.locator(".hist-popup .at-item").count();
   const state = () =>
     page.evaluate(() => {
-      const list = document.querySelector(".at-popup .at-list");
-      const sel = document.querySelector(".at-popup .at-item.selected");
+      const list = document.querySelector(".hist-popup .at-list");
+      const sel = document.querySelector(".hist-popup .at-item.selected");
       const l = list.getBoundingClientRect();
       const r = sel.getBoundingClientRect();
       return { scrollable: list.scrollHeight > list.clientHeight, below: l.top + list.clientTop + list.clientHeight - r.bottom, above: r.top - l.top, h: r.height };
@@ -829,168 +705,6 @@ await test("一覧の上下キーでも端に着く前にスクロールする",
     const s = await state();
     assert.ok(s.below >= s.h - 1, `下の候補が見える (${i}): ${JSON.stringify(s)}`);
   }
-});
-
-// ---- 呼び出し元の入力の取り込み（docs/caller-import.md） ----
-
-/** ホットキーで呼び出したことにする。input は呼び出し元のテキスト欄の中身（テキスト欄でなければ null） */
-async function summon(page, input) {
-  await page.evaluate((i) => window.__mockSummon(i), input);
-  await page.waitForTimeout(200);
-}
-const rows = (page) => page.locator("#nav .row").count();
-const sends = (page) => page.evaluate(() => window.__mockSent);
-const field = (before, selected = "", after = "") => ({ before, selected, after });
-
-await test("呼び出し元の入力を取り込み、キャレットの位置から続きを書いて差分だけを送る", async (page) => {
-  const n = await rows(page);
-  await summon(page, field("fix the ", "", " bug\r\n"));
-  assert.equal(await text(page), "fix the  bug");
-  assert.equal(await rows(page), n + 1);
-  await page.keyboard.type("login");
-  assert.equal(await text(page), "fix the login bug");
-  await page.keyboard.press("Control+Enter");
-  await page.waitForSelector(".toast");
-  assert.deepEqual(await sends(page), [{ text: "login", keep: false, selectAll: false }]);
-});
-
-await test("選択範囲があれば選んだ状態で開き、打つと置き換わる", async (page) => {
-  await summon(page, field("use ", "npm", " to build"));
-  await page.keyboard.type("pnpm");
-  assert.equal(await text(page), "use pnpm to build");
-  await page.keyboard.press("Control+Shift+Enter");
-  await page.waitForSelector(".toast");
-  assert.deepEqual(await sends(page), [{ text: "pnpm", keep: true, selectAll: false }]);
-});
-
-await test("空のテキスト欄からは空の新しい断片、テキスト欄でなければ前回の断片のまま", async (page) => {
-  const body = await text(page);
-  await summon(page, null);
-  assert.equal(await text(page), body);
-  const n = await rows(page);
-  await summon(page, field(""));
-  await page.waitForSelector("#editor .cm-placeholder");
-  assert.equal(await rows(page), n + 1);
-  // 今の断片が空ならそれを使う
-  await summon(page, field(""));
-  assert.equal(await rows(page), n + 1);
-  // 埋め込みのオブジェクト（メンションなど）を含むものは取り込まない
-  await summon(page, field("ask ￼ about it"));
-  await page.waitForSelector("#editor .cm-placeholder");
-  assert.equal(await rows(page), n + 1);
-});
-
-await test("取り込んだまま手を加えていない断片は使い回す", async (page) => {
-  await summon(page, field("first field"));
-  const n = await rows(page);
-  await summon(page, field("second field"));
-  assert.equal(await text(page), "second field");
-  assert.equal(await rows(page), n);
-  await summon(page, field(""));
-  await page.waitForSelector("#editor .cm-placeholder");
-  assert.equal(await rows(page), n);
-});
-
-await test("同じ入力欄から呼び出し直すと、取り込んだ断片を開く", async (page) => {
-  await summon(page, field("draft"));
-  await page.keyboard.type(" more");
-  const n = await rows(page);
-  await page.keyboard.press("Control+n");
-  await page.waitForSelector("#editor .cm-placeholder");
-  await summon(page, field("draft"));
-  assert.equal(await text(page), "draft more");
-  assert.ok((await rows(page)) <= n, "新しく作らない");
-  // カーソルは書き足した分の後ろ
-  await page.keyboard.type("!");
-  assert.equal(await text(page), "draft more!");
-});
-
-await test("取り込んだまま送ると、送らずに知らせる", async (page) => {
-  await summon(page, field("nothing new"));
-  await page.keyboard.press("Control+Enter");
-  await page.waitForSelector(".toast:has-text('同じ')");
-  assert.deepEqual(await sends(page), []);
-});
-
-await test("取り込んだ部分を直すと確認を出し、全体を置き換えて送れる", async (page) => {
-  await summon(page, field("fix the bug"));
-  await page.keyboard.press("Control+Home");
-  await page.keyboard.press("Delete");
-  await page.keyboard.press("Control+Enter");
-  await page.waitForSelector("#send-confirm[open]");
-  assert.ok((await page.textContent("#confirm-message")).includes("取り込んだ部分を変えて"));
-  assert.equal(await page.isVisible("#confirm-replace"), true);
-  // Esc では何もしない
-  await page.keyboard.press("Escape");
-  await page.waitForSelector("#send-confirm", { state: "hidden" });
-  assert.equal(await hiddenCount(page), 0);
-  await page.keyboard.press("Control+Enter");
-  await page.waitForSelector("#send-confirm[open]");
-  await page.click("#confirm-replace");
-  await page.waitForSelector(".toast:has-text('アーカイブ')");
-  assert.deepEqual(await sends(page), [{ text: "ix the bug", keep: false, selectAll: true }]);
-});
-
-await test("呼び出し元の入力が変わっていたら確認を出し、クリップボードにコピーできる", async (page) => {
-  await summon(page, field("fix"));
-  await page.keyboard.type(" it");
-  await page.evaluate(() => (window.__mockCaller = { before: "fix!", selected: "", after: "" }));
-  await page.keyboard.press("Control+Enter");
-  await page.waitForSelector("#send-confirm[open]");
-  assert.ok((await page.textContent("#confirm-message")).includes("変わっています"));
-  await page.click("#confirm-copy");
-  await page.waitForSelector(".toast:has-text('コピー')");
-  assert.deepEqual(await page.evaluate(() => window.__mockCopied), ["fix it"]);
-  assert.deepEqual(await sends(page), []);
-  assert.equal(await text(page), "fix it", "断片はアーカイブしない");
-});
-
-// ---- 貼り付けの確かめ ----
-
-await test("Ctrl+Enter を続けて押しても二重に送らない", async (page) => {
-  await page.evaluate(() => (window.__mockSendDelay = 300));
-  await page.click(".cm-content");
-  await page.keyboard.press("Control+Enter");
-  await page.keyboard.press("Control+Enter");
-  await page.waitForSelector(".toast:has-text('アーカイブ')");
-  await page.waitForTimeout(400);
-  assert.equal((await sends(page)).length, 1);
-});
-
-await test("貼り付けられなかったら知らせ、断片をアーカイブしない", async (page) => {
-  const title = await selectedTitle(page);
-  await page.evaluate(() => (window.__mockPasteFailure = "notPasted"));
-  await page.click(".cm-content");
-  await page.keyboard.press("Control+Enter");
-  await page.waitForSelector(".toast.error:has-text('貼り付けられませんでした')");
-  assert.equal(await selectedTitle(page), title);
-  assert.deepEqual(await sends(page), []);
-});
-
-await test("入力欄が送った文と違えば知らせ、断片を残す", async (page) => {
-  const title = await selectedTitle(page);
-  await page.evaluate(() => (window.__mockPasteFailure = "mismatch"));
-  await page.click(".cm-content");
-  await page.keyboard.press("Control+Enter");
-  await page.waitForSelector(".toast.error:has-text('確かめてください')");
-  assert.equal(await selectedTitle(page), title);
-  assert.equal((await sends(page)).length, 1);
-});
-
-await test("置き換えで入力欄を選択できなければ確認を出す", async (page) => {
-  await summon(page, field("fix the bug"));
-  await page.keyboard.press("Control+Home");
-  await page.keyboard.press("Delete");
-  await page.keyboard.press("Control+Enter");
-  await page.waitForSelector("#send-confirm[open]");
-  await page.evaluate(() => (window.__mockPasteFailure = "selectFailed"));
-  await page.click("#confirm-replace");
-  await page.waitForFunction(() => document.querySelector("#confirm-message")?.textContent.includes("選択できなかった"));
-  assert.deepEqual(await sends(page), []);
-  // もう一度置き換えれば送れる
-  await page.click("#confirm-replace");
-  await page.waitForSelector(".toast:has-text('アーカイブ')");
-  assert.deepEqual(await sends(page), [{ text: "ix the bug", keep: false, selectAll: true }]);
 });
 
 // ---- 画像の添付（docs/image-attachments.md） ----
@@ -1024,7 +738,9 @@ async function dropInto(page, files) {
 
 const thumbs = (page) => page.locator("#attachments .att").count();
 
-await test("画像を貼り付けると添付し、本文のあとに画像も送る", async (page) => {
+const rows = (page) => page.locator("#nav .row").count();
+
+await test("画像を貼り付けると添付する。本文のコピーには画像を含めない", async (page) => {
   await freshFragment(page);
   await page.keyboard.type("この画面のボタンが押せない");
   await pasteInto(page, [["image.png", "image/png", PNG_1X1]]);
@@ -1034,8 +750,8 @@ await test("画像を貼り付けると添付し、本文のあとに画像も�
   await page.waitForFunction(() => document.querySelector("#attachments img")?.src.startsWith("data:image/png;base64,"));
   assert.ok((await page.textContent("#nav .row.selected")).includes("画像 1 枚"));
   await page.keyboard.press("Control+Enter");
-  await page.waitForSelector(".toast:has-text('画像 1 枚')");
-  assert.deepEqual(await sends(page), [{ text: "この画面のボタンが押せない", keep: false, selectAll: false, images: 1 }]);
+  await page.waitForSelector(".toast:has-text('画像 1 枚はサムネイルから')");
+  assert.deepEqual(await copied(page), ["この画面のボタンが押せない"]);
 });
 
 await test("文字列も一緒に貼り付けたときは文字列を貼り、画像は添付しない", async (page) => {
@@ -1056,7 +772,7 @@ await test("画像ファイルをドロップして添付し、画像でない�
   await page.waitForSelector(".toast.error:has-text('PNG・JPEG・GIF・WebP')");
 });
 
-await test("画像だけの断片は空として消さず、本文がなくても画像だけを送れる", async (page) => {
+await test("画像だけの断片は空として消さない", async (page) => {
   await freshFragment(page);
   await pasteInto(page, [["image.png", "image/png", PNG_1X1]]);
   const n = await rows(page);
@@ -1066,9 +782,10 @@ await test("画像だけの断片は空として消さず、本文がなくて�
   assert.equal(await rows(page), n + 1);
   await page.locator("#nav .row", { hasText: "画像 1 枚" }).locator(".row-main").click();
   assert.equal(await thumbs(page), 1);
+  // 本文は空なのでコピーせず、画像のコピーを案内する
   await page.keyboard.press("Control+Enter");
-  await page.waitForSelector(".toast:has-text('画像 1 枚')");
-  assert.deepEqual(await sends(page), [{ text: "", keep: false, selectAll: false, images: 1 }]);
+  await page.waitForSelector(".toast.error:has-text('サムネイルのコピー')");
+  assert.deepEqual(await copied(page), []);
 });
 
 await test("サムネイルから大きく表示し、コピーし、添付から外す", async (page) => {
@@ -1096,79 +813,22 @@ await test("書き出しに画像を含め、読み込むと画像も戻る", as
   await freshFragment(page);
   await page.keyboard.type("画像つきの断片");
   await pasteInto(page, [["image.png", "image/png", PNG_1X1]]);
-  await page.click("#ws-button");
+  await page.click("#menu-button");
   await page.click("#export-data");
   await page.waitForSelector(".toast:has-text('書き出しました')");
   const files = await page.evaluate(() => window.__mockFiles);
   const [name, json] = Object.entries(files)[0];
   const data = JSON.parse(json);
-  assert.equal(data.version, 2);
   assert.equal(data.attachments.length, 1);
   assert.equal(data.attachments[0].data, PNG_1X1);
   // 別の PC で書いた（ID の違う）断片として読み込む
   const f = data.fragments.find((x) => x.body === "画像つきの断片");
   const other = { ...data, fragments: [{ ...f, id: "from-other-pc" }], attachments: [{ ...data.attachments[0], id: "img-2", fragmentId: "from-other-pc" }] };
   await page.evaluate(([n, t]) => (window.__mockFiles[n] = t), [name, JSON.stringify(other)]);
-  await page.click("#ws-button");
+  await page.click("#menu-button");
   await page.click("#import-data");
   await page.waitForSelector(".toast:has-text('画像 1 枚を取り込み')");
-});
-
-// ---- 更新（docs/update.md） ----
-
-const UPDATE = {
-  current: "0.1.0",
-  latest: "0.1.95",
-  pageUrl: "https://github.com/ryota-abe/prompt-drafter/releases/tag/v0.1.95",
-  kind: "nsis",
-  asset: { name: "Prompt.Drafter_0.1.95_x64-setup.exe", browserDownloadUrl: "https://github.com/x", size: 1, digest: null },
-};
-
-await test("更新を確認して、新しいバージョンがあれば入れて起動し直す", async (page) => {
-  await freshFragment(page);
-  await page.keyboard.type("更新の前に書いていた文");
-  await page.click("#ws-button");
-  await page.click("#check-update");
-  await page.waitForSelector(".toast:has-text('バージョン 0.1.0 が最新です')");
-  assert.equal(await page.isHidden("#update-bar"), true);
-
-  await page.evaluate((u) => (window.__mockUpdate = u), UPDATE);
-  await page.click("#ws-button");
-  await page.click("#check-update");
-  await page.waitForSelector("#update-bar:has-text('新しいバージョン 0.1.95 があります（今は 0.1.0）')");
-  await page.click(".cm-content");
-  await page.keyboard.type("。");
-  // 書きかけの本文は入れる前に保存する（保存を待たずに押す）
-  await page.click("#update-install");
-  await page.waitForFunction(() => window.__mockInstalled === 1);
-  assert.ok((await page.textContent("#nav")).includes("更新の前に書いていた文。"));
-});
-
-await test("定期的な確認で見つかった更新を知らせ、「あとで」で隠す。失敗したら知らせる", async (page) => {
-  await page.evaluate((u) => window.__mockUpdateFound(u), UPDATE);
-  await page.waitForSelector("#update-bar:has-text('0.1.95')");
-  await page.click("#update-later");
-  await page.waitForSelector("#update-bar", { state: "hidden" });
-  // 自分で確かめると、もう一度出す
-  await page.evaluate((u) => (window.__mockUpdate = u), UPDATE);
-  await page.click("#ws-button");
-  await page.click("#check-update");
-  await page.waitForSelector("#update-bar:has-text('0.1.95')");
-  await page.evaluate(() => (window.__mockInstallError = "ダウンロードしたファイルのハッシュが合いません"));
-  await page.click("#update-install");
-  await page.waitForSelector(".toast.error:has-text('ハッシュが合いません')");
-  await page.waitForSelector("#update-install");
-});
-
-await test("表示設定で更新の自動確認を切れる", async (page) => {
-  await openDisplay(page);
-  assert.equal(await page.isChecked("#update-check"), true);
-  await page.uncheck("#update-check");
-  await page.click("#display button[type=submit]");
-  await page.waitForSelector("#display", { state: "hidden" });
-  assert.equal(await page.evaluate(() => localStorage.getItem("drafter.ui.update_check")), "off");
-  await openDisplay(page);
-  assert.equal(await page.isChecked("#update-check"), false);
+  await page.locator("#nav .row", { hasText: "画像つきの断片" }).first().waitFor();
 });
 
 await browser.close();

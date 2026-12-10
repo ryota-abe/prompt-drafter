@@ -1,11 +1,9 @@
 // 文節（フレーズ）の区切り（docs/phrase-completion.md）。
 //
 // Intl.Segmenter（ICU の辞書）で単語に分け、付属語（助詞・助動詞・補助動詞）を前の語に付けて文節にする。
-// 英数字・記号の並び（識別子、パス、ブランチ名）、URL、参照トークンは丸ごと 1 語として扱う。
+// 英数字・記号の並び（識別子、パス、ブランチ名）と URL は丸ごと 1 語として扱う。
 // 文節は文字列を隙間なく分ける（句読点・空白は前の文節に付く）。
 // Intl.Segmenter がない環境では、文字の種類の変わり目で区切る。
-
-import { TOKEN_RE } from "./tokens";
 
 // ---- 文字の種類 -----------------------------------------------------------------
 
@@ -46,7 +44,6 @@ export function trimUrl(u: string): string {
  */
 export type AtomClass = "branch" | "commit" | "file" | "skill" | "url" | "num" | "ident";
 
-const TOKEN_CLASS: Record<string, AtomClass> = { b: "branch", c: "commit", f: "file", s: "skill" };
 const FILE_EXT =
   /\.(ts|tsx|js|jsx|mjs|cjs|json|jsonc|md|mdx|rs|toml|ya?ml|css|scss|html?|py|go|java|kt|swift|c|h|cc|cpp|hpp|cs|rb|php|sh|ps1|bat|sql|txt|lock|xml|vue|svelte|ini|cfg|conf|env|lua|dart|ex|exs|zig|proto|graphql|csv|log)$/i;
 const BRANCH_NAMES = new Set(["main", "master", "develop", "dev", "staging", "trunk", "release", "production", "prod"]);
@@ -54,8 +51,6 @@ const DOMAIN = /^([\w-]+\.)+(com|org|net|io|dev|jp|co|app|ai|me|so|sh)(\/\S*)?$/
 
 /** 語の種類。ふつうの単語なら null */
 export function atomClass(s: string): AtomClass | null {
-  const tok = new RegExp(`^${TOKEN_RE.source}$`).exec(s);
-  if (tok) return TOKEN_CLASS[tok[2]] ?? null;
   if (/^https?:\/\//i.test(s) || DOMAIN.test(s)) return "url";
   if (/^\/[\w:.-]+$/.test(s)) return "skill";
   if (/^[0-9a-f]{7,40}$/.test(s) && /\d/.test(s) && /[a-f]/.test(s)) return "commit";
@@ -72,7 +67,7 @@ interface Tok {
   from: number;
   to: number;
   t: string;
-  /** 丸ごと 1 語のもの（英数字の並び、URL、参照トークン） */
+  /** 丸ごと 1 語のもの（英数字の並び、URL） */
   atom: boolean;
 }
 
@@ -116,11 +111,10 @@ function wordsOf(text: string, from: number, to: number, out: Tok[]) {
   }
 }
 
-/** 丸ごと 1 語にする範囲（参照トークン、URL、英数字・記号の並び） */
+/** 丸ごと 1 語にする範囲（URL、英数字・記号の並び） */
 function atomRanges(text: string): [number, number][] {
   const out: [number, number][] = [];
   const free = (a: number, b: number) => !out.some(([x, y]) => a < y && x < b);
-  if (text.includes("@[")) for (const m of text.matchAll(new RegExp(TOKEN_RE.source, "g"))) out.push([m.index!, m.index! + m[0].length]);
   for (const m of text.matchAll(URL_RE)) {
     const to = m.index! + trimUrl(m[0]).length;
     if (free(m.index!, to)) out.push([m.index!, to]);
@@ -133,7 +127,7 @@ function atomRanges(text: string): [number, number][] {
     const from = m.index! + m[0].indexOf(core);
     let to = from + core.length;
     if (text.startsWith("()", to)) to += 2;
-    // 参照トークンや URL と重なる部分は、重ならない部分だけを 1 語にする
+    // URL と重なる部分は、重ならない部分だけを 1 語にする
     let a = from;
     for (const [x, y] of [...out].sort((p, q) => p[0] - q[0])) {
       if (y <= a || x >= to) continue;
@@ -223,7 +217,7 @@ export interface Phrase {
   from: number;
   /** 次の文節の始まり（句読点・空白を含む） */
   to: number;
-  /** 先頭が丸ごと 1 語のもの（英数字・URL・参照トークン）なら、その終わり */
+  /** 先頭が丸ごと 1 語のもの（英数字・URL）なら、その終わり */
   atomTo: number;
   /** 先頭の語の種類（識別子、ブランチ名など）。ふつうの単語なら null */
   atom: AtomClass | null;

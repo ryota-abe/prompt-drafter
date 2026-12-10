@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { KIND_ORDER, SuggestIndex, extractUrls, extractWords, insertText, listQueries, listQueryFrom, nextWordLength } from "./suggest";
 
-const meta = (time = 1, pinned = false) => ({ time, pinned });
+const meta = (time = 1) => ({ time });
 
 function index(...bodies: string[]) {
   const ix = new SuggestIndex();
@@ -32,9 +32,7 @@ describe("predict", () => {
   });
 
   it("ブランチ名・識別子は、文字列が違っても種類が同じなら前の語として一致させる", () => {
-    const ix = index("@[main](b://web/main)にマージして", "@[develop](b://web/develop)にマージして", "refreshToken を修正して");
-    expect(ix.ghost("@[feature/x](b://web/feature/x)に")?.text).toBe("マージして");
-    expect(ix.ghost("@[feature/x](b://web/feature/x)")?.text).toBe("にマージして");
+    const ix = index("main にマージして", "develop にマージして", "refreshToken を修正して");
     expect(ix.ghost("feature/login に")?.text).toBe("マージして");
     expect(ix.ghost("accessToken を")?.text).toBe("修正して");
   });
@@ -75,12 +73,6 @@ describe("predict", () => {
     const ix = index("見て https://github.com/example/infra/pull/42 の件");
     expect(ix.ghost("github.com/ex")).toEqual({ text: "ample/infra/pull/42", wordFrom: 0, prefix: "https://", afterBreak: false });
     expect(ix.ghost("see https://github.com/ex")?.text).toBe("ample/infra/pull/42");
-  });
-
-  it("参照トークンの途中には一致させない", () => {
-    const ix = index("@[auth.ts](f://web/src/lib/auth.ts) の refreshToken を修正");
-    expect(ix.ghost("auth")).toBeNull();
-    expect(ix.ghost("@[auth.ts](f://web/src/lib/auth.ts) の re")?.text).toBe("freshToken");
   });
 
   it("今編集している本文（extra）からも探す", () => {
@@ -159,8 +151,8 @@ describe("extract", () => {
     expect(extractUrls("https://example.com/日本語")).toEqual(["https://example.com/"]);
   });
 
-  it("単語は英字を含む 3 文字以上。URL とトークンの中は除く", () => {
-    expect(extractWords("run npm test in src/lib/auth.ts, 42 and @codemirror/view https://x.dev/abc @[a](f://r/abc.ts)")).toEqual([
+  it("単語は英字を含む 3 文字以上。URL の中は除く", () => {
+    expect(extractWords("run npm test in src/lib/auth.ts, 42 and @codemirror/view https://x.dev/abc")).toEqual([
       "run",
       "npm",
       "test",

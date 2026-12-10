@@ -21,7 +21,6 @@
   --danger: #b3261e;
   --sel: #cfdaf6;
   --shadow: 0 8px 24px rgba(0, 0, 0, 0.14);
-  /* コミットのツリーの線の色 */
   --g0: #2f5bd3;
   --g1: #c2410c;
   --g2: #15803d;
@@ -62,14 +61,6 @@
     --danger: #ff8a80;
     --sel: #34467a;
     --shadow: 0 8px 24px rgba(0, 0, 0, 0.5);
-    --g0: #7b9bf0;
-    --g1: #fb923c;
-    --g2: #4ade80;
-    --g3: #e879f9;
-    --g4: #22d3ee;
-    --g5: #fbbf24;
-    --g6: #fb7185;
-    --g7: #a3e635;
     color-scheme: dark;
   }
 }
@@ -151,8 +142,7 @@ mark {
   justify-content: center;
   flex: none;
 }
-.icon-button:hover,
-.ws-button:hover {
+.icon-button:hover {
   background: var(--panel-2);
 }
 .icon-button[aria-pressed="true"] {
@@ -165,44 +155,20 @@ mark {
   background: var(--panel-2);
   color: var(--text);
 }
-.ws-wrap {
+.app-name {
+  font-size: 11px;
+  color: var(--muted);
+  white-space: nowrap;
+  padding: 0 4px;
+}
+.menu-wrap {
   position: relative;
   flex: none;
 }
-.ws-button {
-  border: none;
-  background: transparent;
-  font-size: 11px;
-  color: var(--muted);
-  padding: 4px 6px;
-  border-radius: 6px;
-  white-space: nowrap;
-  max-width: 180px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  height: 32px;
-}
-.repo-chips {
-  display: none;
-  gap: 4px;
-}
-body.expanded .repo-chips {
-  display: flex;
-}
-.repo-pill {
-  font-size: 10px;
-  padding: 1px 6px;
-  border-radius: 999px;
-  background: var(--chip-n-bg);
-  color: var(--text-2);
-  white-space: nowrap;
-}
-.repo-pill.state-syncing,
-.repo-pill.state-pending {
-  opacity: 0.6;
-}
-.repo-pill.state-error {
-  color: var(--danger);
+.menu-wrap .menu {
+  left: auto;
+  right: 0;
+  min-width: 200px;
 }
 /* ヘッダーの空き。ここを掴んでウィンドウを動かす（data-tauri-drag-region は子要素には効かない） */
 .drag-spacer {
@@ -228,12 +194,6 @@ body.expanded .repo-chips {
 }
 .menu[hidden] {
   display: none;
-}
-.menu.up {
-  top: auto;
-  bottom: calc(100% + 4px);
-  left: auto;
-  right: 0;
 }
 .menu-item {
   display: flex;
@@ -282,9 +242,6 @@ body.expanded .repo-chips {
 }
 #nav[hidden] {
   display: none;
-}
-body.expanded #nav {
-  flex-basis: 280px;
 }
 .nav-head {
   display: flex;
@@ -421,14 +378,6 @@ body.expanded #nav {
   font-size: 11px;
   color: var(--muted);
 }
-.lead {
-  color: var(--chip-fg);
-  white-space: nowrap;
-  flex: none;
-  max-width: 60%;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
 .nav-filter {
   border: none;
   background: transparent;
@@ -478,15 +427,7 @@ body.expanded #nav {
   padding: 3px 10px;
   min-height: 28px;
 }
-/* 新しいバージョンのお知らせ（ヘッダーの下） */
-.update-bar {
-  margin: 0;
-  border-radius: 0;
-  border-width: 0 0 1px;
-  background: var(--chip-bg);
-  border-color: var(--line-strong);
-  color: var(--chip-fg);
-}
+
 .banner button.primary {
   background: var(--accent);
   border-color: var(--accent);
@@ -603,27 +544,8 @@ dialog.image-view {
 #editor .cm-placeholder {
   color: var(--muted);
 }
-body.expanded #editor .cm-content {
-  padding: 16px 18px 64px;
-}
 
-.chip {
-  font-family: var(--mono);
-  /* 本文の文字サイズに合わせる（既定の 14px で 12px） */
-  font-size: 0.86em;
-  background: var(--chip-bg);
-  color: var(--chip-fg);
-  border-radius: 4px;
-  padding: 2px 6px;
-  margin: 0 1px;
-  white-space: nowrap;
-}
-.chip-s {
-  background: var(--chip-n-bg);
-  color: var(--text-2);
-}
-
-/* ---- 送信ボタン（エディタ右下にフロート） ---- */
+/* ---- コピーのボタン（エディタ右下にフロート） ---- */
 .pane-float {
   display: flex;
   align-items: center;
@@ -633,40 +555,31 @@ body.expanded #editor .cm-content {
   bottom: 14px;
   z-index: 20;
 }
-.send-wrap {
-  display: flex;
-  position: relative;
-  border-radius: 6px;
-  box-shadow: var(--shadow);
-}
-.send-main,
-.send-more {
+.copy-main {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
   border: none;
+  border-radius: 6px;
   background: var(--accent);
   color: var(--accent-text);
   min-height: 32px;
-}
-.send-main {
-  border-radius: 6px 0 0 6px;
   padding: 6px 12px;
   font-size: 12px;
   font-weight: 700;
+  box-shadow: var(--shadow);
 }
-.send-more {
-  border-left: 1px solid var(--accent-2);
-  border-radius: 0 6px 6px 0;
-  width: 28px;
-  font-size: 10px;
+.copy-main kbd {
+  font-weight: 400;
+  color: inherit;
+  border-color: currentColor;
+  opacity: 0.75;
 }
-.send-main:hover:not(:disabled),
-.send-more:hover:not(:disabled) {
+.copy-main:hover:not(:disabled) {
   filter: brightness(1.08);
 }
-.send-wrap .menu-item kbd {
-  margin-left: 16px;
-}
 
-/* ---- 補完の一覧（@・/、予測、Ctrl+Space で見た目をそろえる） ---- */
+/* ---- 補完の一覧（予測と Ctrl+Space で見た目をそろえる） ---- */
 .at-popup {
   position: fixed;
   z-index: 40;
@@ -685,10 +598,7 @@ body.expanded #editor .cm-content {
 .at-popup[hidden] {
   display: none;
 }
-/* @・/ の一覧は、絞り込んでも列が動かないよう幅を固定する */
-.ref-popup {
-  width: min(480px, calc(100vw - 16px));
-}
+
 /* キーの案内と種類のタブで幅が変わらないよう、幅は候補だけで決める（収まらなければ折り返す） */
 .at-popup .at-foot,
 .at-popup .at-tabs {
@@ -756,9 +666,6 @@ body.expanded #editor .cm-content {
   color: var(--chip-fg);
   font-weight: 500;
 }
-.k-fragment .at-label:not(.mono) {
-  color: var(--text);
-}
 .at-detail {
   flex: 1;
   min-width: 0;
@@ -775,65 +682,6 @@ body.expanded #editor .cm-content {
   color: var(--muted);
   white-space: nowrap;
   font-size: 11px;
-}
-/* @c のツリー表示：行の上下いっぱいに線を引くため、行の高さを固定して余白をなくす */
-.at-item.graph-row {
-  padding-top: 0;
-  padding-bottom: 0;
-  height: 26px;
-  gap: 6px;
-}
-.graph {
-  flex: none;
-  display: block;
-  overflow: hidden;
-}
-.g-line {
-  fill: none;
-  stroke-width: 1.6;
-}
-.g-dot {
-  stroke-width: 1.6;
-}
-.g-merge {
-  fill: var(--bg);
-}
-.at-item.selected .g-merge {
-  fill: var(--chip-bg);
-}
-.g-c0 { --g: var(--g0); }
-.g-c1 { --g: var(--g1); }
-.g-c2 { --g: var(--g2); }
-.g-c3 { --g: var(--g3); }
-.g-c4 { --g: var(--g4); }
-.g-c5 { --g: var(--g5); }
-.g-c6 { --g: var(--g6); }
-.g-c7 { --g: var(--g7); }
-.g-line,
-.g-dot {
-  stroke: var(--g);
-}
-.g-dot:not(.g-merge) {
-  fill: var(--g);
-}
-.ref-badge {
-  flex: none;
-  max-width: 30%;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-size: 10px;
-  padding: 0 5px;
-  border-radius: 4px;
-  border: 1px solid var(--line-strong);
-  color: var(--text-2);
-}
-.ref-badge.tag {
-  border-style: dashed;
-}
-.pin-icon {
-  color: var(--chip-fg);
-  display: inline-flex;
 }
 .at-empty {
   padding: 10px;
@@ -967,22 +815,6 @@ body.expanded #editor .cm-content {
 .switch-main {
   padding: 0;
 }
-.clip-text {
-  flex: 1;
-  min-width: 0;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  color: var(--muted);
-}
-.clip-text {
-  color: var(--text-2);
-}
-.switch-action {
-  font-size: 11px;
-  color: var(--accent);
-  white-space: nowrap;
-}
 
 /* ---- 設定 ---- */
 dialog {
@@ -1015,11 +847,6 @@ dialog label {
   font-size: 12px;
   font-weight: 700;
 }
-.confirm-message {
-  margin: 0;
-  font-size: 13px;
-  line-height: 1.6;
-}
 dialog p.hint {
   margin: 0;
 }
@@ -1038,9 +865,6 @@ dialog textarea {
   background: var(--bg);
   color: var(--text);
   resize: vertical;
-}
-#ws-name {
-  font-family: var(--sans);
 }
 dialog select {
   font-family: var(--sans);
@@ -1078,18 +902,6 @@ dialog label.check input {
   border: 1px solid var(--line);
   border-radius: 6px;
   background: var(--panel);
-}
-.ws-status {
-  margin: 0;
-  padding: 0 0 0 4px;
-  list-style: none;
-  font-size: 11px;
-  display: flex;
-  flex-wrap: wrap;
-  gap: 4px 14px;
-}
-.ws-status .state-error {
-  color: var(--danger);
 }
 .dialog-actions {
   display: flex;
