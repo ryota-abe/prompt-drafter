@@ -158,12 +158,6 @@ mark {
   background: var(--panel-2);
   color: var(--text);
 }
-.app-name {
-  font-size: 11px;
-  color: var(--muted);
-  white-space: nowrap;
-  padding: 0 4px;
-}
 .menu-wrap {
   position: relative;
   flex: none;

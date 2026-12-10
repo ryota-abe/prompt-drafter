@@ -1077,7 +1077,6 @@ function shell() {
   <div id="app">
     <header id="header">
       <button id="list-toggle" class="icon-button" type="button" aria-label="断片の一覧（Ctrl+B）" title="断片の一覧（Ctrl+B）">☰</button>
-      <span class="app-name">プロンプトメモ</span>
       <div class="spacer"></div>
       <button id="archive-button" class="icon-button" type="button"></button>
       <button id="trash-button" class="icon-button" type="button" aria-label="削除" title="削除"></button>
