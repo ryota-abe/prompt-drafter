@@ -59,6 +59,11 @@ test("画面から作った断片がファイルになる", async () => {
   assert.equal(fs.existsSync(path.join(dir, `${f.id}.md`)), false);
 });
 
+test("保存先のフォルダーを開くコマンドが失敗しない", async () => {
+  // xvfb の下ではファイルマネージャーが開かなくてもよい。コマンドが例外を出さないことだけを見る
+  await vscode.commands.executeCommand("promptMemo.openFolder");
+});
+
 exports.run = async function run() {
   let failed = 0;
   for (const t of tests) {

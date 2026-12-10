@@ -1,6 +1,7 @@
 // VS Code 拡張の本体：画面（Webview）のタブ、画面からの呼び出し、ステータスバー、フォルダーの見張り。
 
 import * as fs from "node:fs";
+import * as path from "node:path";
 import * as vscode from "vscode";
 import { type Fragment, type Status, textToCopy } from "../ui/src/memo";
 import { MemoStore, memoFolder } from "./store";
@@ -85,10 +86,16 @@ function openPanel() {
   setupPanel(p);
 }
 
+/** 保存先のフォルダーをエクスプローラーで開く。
+ *  openExternal は file: の URL を百分率符号のまま渡すので、日本語を含むパスを Windows が見つけられない（0x2）。
+ *  VS Code の「エクスプローラーで表示」と同じ revealFileInOS を使い、パスのまま渡す。
+ *  フォルダーそのものを渡すと親のフォルダーが開くので、中に断片があれば最新のものを選んだ状態で開く。 */
 async function openFolder() {
   store.ensureDir();
   watchFolder();
-  await vscode.env.openExternal(vscode.Uri.file(store.dir));
+  const newest = store.list()[0];
+  const target = newest ? path.join(store.dir, `${newest.id}.md`) : store.dir;
+  await vscode.commands.executeCommand("revealFileInOS", vscode.Uri.file(target));
 }
 
 function setupPanel(p: vscode.WebviewPanel) {
