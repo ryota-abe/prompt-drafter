@@ -347,11 +347,16 @@ function matchesTag(f: Fragment) {
   return f.tags.includes(ui.tag);
 }
 
-/** 使われているタグ（多い順、同じなら名前順） */
-function allTags(list = ui.fragments): string[] {
+/** 使われているタグと付いている断片の数（多い順、同じなら名前順） */
+function tagCounts(list = ui.fragments): { tag: string; count: number }[] {
   const count = new Map<string, number>();
   for (const f of list) if (!isEmpty(f)) for (const t of f.tags) count.set(t, (count.get(t) ?? 0) + 1);
-  return [...count.keys()].sort((a, b) => count.get(b)! - count.get(a)! || a.localeCompare(b, "ja"));
+  return [...count].map(([tag, n]) => ({ tag, count: n })).sort((a, b) => b.count - a.count || a.tag.localeCompare(b.tag, "ja"));
+}
+
+/** 使われているタグ（多い順、同じなら名前順） */
+function allTags(list = ui.fragments): string[] {
+  return tagCounts(list).map((t) => t.tag);
 }
 
 function renderNav() {
@@ -1193,6 +1198,14 @@ async function main() {
     },
     wrap: wrapOn,
     overlay: () => document.querySelector(".pane-float"),
+    tags: {
+      all: tagCounts,
+      current: () => current()?.tags ?? [],
+      onPick: (tag) => {
+        const f = current();
+        if (f && !f.tags.includes(tag)) setTags([...f.tags, tag]);
+      },
+    },
   });
   wire();
   wireSplitter();

@@ -467,6 +467,60 @@ async function freshFragment(page) {
   await page.waitForSelector("#editor .cm-placeholder");
 }
 
+// ---- # でタグを選ぶ ----
+
+const tagPopupItems = (page) => page.locator(".tag-popup:not([hidden]) .at-item .at-label").allTextContents();
+const currentTags = (page) => page.$$eval("#tagbar .tag-edit", (els) => els.map((e) => e.firstChild.textContent));
+
+await test("本文で # を打つとタグの一覧を出し、選ぶと本文から消してタグにする", async (page) => {
+  await page.click(".nav-head .nav-new");
+  await page.keyboard.type("ログの調査をして");
+  await page.keyboard.type(" #");
+  // 付いていないタグを多い順に出す
+  assert.deepEqual(await tagPopupItems(page), ["#あとで", "#調査", "#定型"]);
+  await page.keyboard.type("調");
+  assert.deepEqual(await tagPopupItems(page), ["#調査", "新しいタグ #調"]);
+  await page.keyboard.press("Enter");
+  await page.waitForFunction(() => document.querySelector("#tagbar .tag-edit")?.firstChild.textContent === "調査");
+  // # と前の空白は本文に残さない。予測のゴーストテキストも出さない
+  assert.equal(await text(page), "ログの調査をして");
+  assert.equal(await page.isVisible(".tag-popup"), false);
+  // 付けたタグは一覧に出さない。新しい名前も付けられる（新しいタグは Tab か、↑↓ で選んで Enter）
+  await page.keyboard.type(" ＃");
+  assert.deepEqual(await tagPopupItems(page), ["#あとで", "#定型"]);
+  await page.keyboard.type("急ぎ");
+  assert.deepEqual(await tagPopupItems(page), ["新しいタグ #急ぎ"]);
+  await page.keyboard.press("Tab");
+  await page.waitForFunction(() => document.querySelectorAll("#tagbar .tag-edit").length === 2);
+  assert.deepEqual(await currentTags(page), ["調査", "急ぎ"]);
+  assert.equal(await text(page), "ログの調査をして");
+});
+
+await test("# のタグの一覧は、見出しの「# 」、語の途中の #、Esc では閉じる。新しい名前は Enter だけでは付けない", async (page) => {
+  await freshFragment(page);
+  await page.keyboard.type("#");
+  assert.equal(await page.isVisible(".tag-popup"), true);
+  await page.keyboard.type(" 見出し");
+  assert.equal(await page.isVisible(".tag-popup"), false);
+  await page.keyboard.press("Enter");
+  await page.keyboard.type("https://example.com/page#top");
+  assert.equal(await page.isVisible(".tag-popup"), false);
+  await page.keyboard.press("Enter");
+  await page.keyboard.type("#あ");
+  assert.equal(await page.isVisible(".tag-popup"), true);
+  await page.keyboard.press("Escape");
+  assert.equal(await page.isVisible(".tag-popup"), false);
+  await page.keyboard.type("と");
+  assert.equal(await page.isVisible(".tag-popup"), false, "Esc で閉じた # では開き直さない");
+  // 「PR #42」の行末の Enter は改行のまま
+  await page.keyboard.press("Enter");
+  await page.keyboard.type("PR #42");
+  assert.deepEqual(await tagPopupItems(page), ["新しいタグ #42"]);
+  await page.keyboard.press("Enter");
+  assert.equal(await text(page), "# 見出し\nhttps://example.com/page#top\n#あと\nPR #42\n");
+  assert.deepEqual(await currentTags(page), []);
+});
+
 await test("過去の断片から次の文節をゴーストテキストで出し、Tab で確定するとすぐ次の文節を出す。Ctrl+→ は 1 文節ずつ", async (page) => {
   await freshFragment(page);
   await page.keyboard.type("現");
