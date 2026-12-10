@@ -86,6 +86,25 @@ describe("MemoStore", () => {
     expect(fs.readdirSync(store.dir)).toEqual([]);
   });
 
+  it("断片をゴミ箱に移す。移せなければそのまま消す", async () => {
+    const f = store.create("要らないメモ");
+    store.addAttachment(f.id, PNG);
+    const moved: string[] = [];
+    expect(await store.remove(f.id, async (p) => void (moved.push(path.basename(p)), fs.rmSync(p, { recursive: true })))).toBe(true);
+    expect(moved).toEqual([`${f.id}.md`, f.id]);
+    expect(store.list()).toEqual([]);
+    expect(store.isOwnWrite(path.join(store.dir, `${f.id}.md`))).toBe(true);
+
+    const g = store.create("ゴミ箱が使えない");
+    expect(
+      await store.remove(g.id, async () => {
+        throw new Error("ゴミ箱がありません");
+      }),
+    ).toBe(false);
+    expect(fs.readdirSync(store.dir)).toEqual([]);
+    await expect(store.remove("../x")).rejects.toThrow("ID が正しくありません");
+  });
+
   it("フォルダーの外を指す ID は受け付けない", () => {
     expect(() => store.get("../x")).toThrow("ID が正しくありません");
     expect(() => store.attachmentData("20260101-090000/../../x.png")).toThrow();

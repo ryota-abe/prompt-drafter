@@ -20,6 +20,11 @@
   --warn-fg: #6b4e12;
   --danger: #b3261e;
   --sel: #cfdaf6;
+  /* 一覧の 1 件ずつのカード */
+  --card-bg: #ffffff;
+  --card-line: #e2e2dc;
+  --card-sel: #f2f5fd;
+  --danger-text: #ffffff;
   --shadow: 0 8px 24px rgba(0, 0, 0, 0.14);
   --sans: "Yu Gothic UI", "Meiryo UI", "Noto Sans JP", "Noto Sans CJK JP", system-ui, sans-serif;
   --mono: "Cascadia Mono", "JetBrains Mono", Consolas, "Noto Sans Mono CJK JP", monospace;
@@ -52,6 +57,10 @@
     --warn-fg: #f0d9a0;
     --danger: #ff8a80;
     --sel: #34467a;
+    --card-bg: #2a2a27;
+    --card-line: #3b3b37;
+    --card-sel: #263150;
+    --danger-text: #1d1d1b;
     --shadow: 0 8px 24px rgba(0, 0, 0, 0.5);
     color-scheme: dark;
   }
@@ -302,23 +311,33 @@ body.resizing {
   flex: 1;
   overflow-y: auto;
   min-height: 0;
+  padding: 6px 0 8px;
 }
 .nav-empty {
   padding: 6px 10px;
   color: var(--muted);
   font-size: 11px;
 }
+/* 1 件ずつ枠で囲み、すき間を空けて、隣のメモとつながって見えないようにする */
 .row {
-  --row-bg: transparent;
+  --row-bg: var(--card-bg);
   position: relative;
   display: flex;
   align-items: center;
-  padding: 0 0 0 10px;
+  margin: 0 8px 6px;
+  padding: 2px 0 2px 10px;
   background: var(--row-bg);
+  border: 1px solid var(--card-line);
+  border-radius: 7px;
+  overflow: hidden;
 }
 .row.selected {
-  --row-bg: var(--bg);
-  box-shadow: inset 2px 0 0 var(--accent);
+  --row-bg: var(--card-sel);
+  border-color: var(--accent);
+  box-shadow: inset 3px 0 0 var(--accent);
+}
+.row-main:focus-visible {
+  outline-offset: -2px;
 }
 /* 操作アイコンはホバー時だけ、本文の上に重ねて出す（ふだんは本文が幅いっぱいを使う） */
 .row-actions {
@@ -376,6 +395,7 @@ body.resizing {
 }
 .row:not(.selected):hover {
   --row-bg: var(--panel-2);
+  border-color: var(--line-strong);
 }
 .row-title {
   white-space: nowrap;
@@ -477,8 +497,12 @@ body.resizing {
 
 /* 作業中の下に置く、アーカイブの折りたたみ */
 .archive-section {
-  margin-top: 6px;
+  margin-top: 4px;
+  padding-top: 4px;
   border-top: 1px solid var(--line);
+}
+.archive-section.open .archive-toggle {
+  margin-bottom: 4px;
 }
 .archive-toggle {
   display: flex;
@@ -1097,6 +1121,22 @@ dialog label.check input {
 .dialog-actions .danger {
   color: var(--danger);
 }
+.dialog-actions .danger-fill {
+  background: var(--danger);
+  border-color: var(--danger);
+  color: var(--danger-text);
+  font-weight: 700;
+}
+dialog.confirm {
+  width: min(420px, calc(100vw - 24px));
+}
+dialog.confirm p {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+#trash-button:hover {
+  color: var(--danger);
+}
 .dialog-actions [hidden] {
   display: none;
 }
@@ -1150,6 +1190,10 @@ body.in-vscode {
   --chip-n-bg: var(--vscode-list-hoverBackground);
   --mark: var(--vscode-editor-findMatchHighlightBackground);
   --sel: var(--vscode-editor-selectionBackground);
+  --card-bg: var(--vscode-editor-background);
+  --card-line: color-mix(in srgb, var(--vscode-foreground) 16%, transparent);
+  --card-sel: var(--vscode-list-inactiveSelectionBackground, var(--vscode-editor-background));
+  --danger-text: var(--vscode-editor-background);
   --danger: var(--vscode-errorForeground);
   --shadow: 0 8px 24px var(--vscode-widget-shadow, rgba(0, 0, 0, 0.3));
   --warn-bg: var(--vscode-inputValidation-warningBackground, var(--vscode-editorWidget-background));

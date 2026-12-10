@@ -153,6 +153,9 @@ const methods: Record<string, (...args: never[]) => unknown> = {
   setStatus: (id: string, status: Status) => store.setStatus(id, status),
   setTags: (id: string, tags: string[]) => store.setTags(id, tags),
   deleteFragment: (id: string) => store.delete(id),
+  // 使う人が消すときは OS のゴミ箱に移す（間違えて消しても戻せるように）
+  trashFragment: (id: string) =>
+    store.remove(id, (p) => Promise.resolve(vscode.workspace.fs.delete(vscode.Uri.file(p), { recursive: true, useTrash: true }))),
   copyFragment: async (id: string) => {
     const text = textToCopy(store.get(id).body);
     if (!text) throw new Error("本文が空です");
@@ -170,7 +173,7 @@ const methods: Record<string, (...args: never[]) => unknown> = {
 };
 
 /** 断片を変える呼び出し（ステータスバーの件数を数え直す） */
-const MUTATING = new Set(["createFragment", "setStatus", "deleteFragment", "updateBody"]);
+const MUTATING = new Set(["createFragment", "setStatus", "deleteFragment", "trashFragment", "updateBody"]);
 
 /** 画面から受けた呼び出し（統合テストで画面が動いたことを確かめるため。最新の 100 件） */
 const calls: string[] = [];

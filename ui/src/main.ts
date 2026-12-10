@@ -1,7 +1,7 @@
 import "./style.css";
 import { type Backend, type Fragment, createBackend, inVscode } from "./api";
 import { type DraftEditor, createEditor } from "./editor";
-import { archiveSvg, copySvg, h, revealWithMargin, timeEl, unarchiveSvg } from "./dom";
+import { archiveSvg, copySvg, h, revealWithMargin, timeEl, trashSvg, unarchiveSvg } from "./dom";
 import {
   DEFAULT_EDITOR_FONT_SIZE,
   DEFAULT_EDITOR_LINE_HEIGHT,
@@ -228,6 +228,47 @@ async function unarchive(id: string) {
   render();
 }
 
+/** 削除を確かめてから、断片を消す（VS Code では OS のゴミ箱に移す） */
+function confirmTrash(id: string) {
+  const f = ui.fragments.find((x) => x.id === id);
+  if (!f) return;
+  const dlg = $<HTMLDialogElement>("#trash-confirm");
+  const images = f.attachments.length ? `添付した画像 ${f.attachments.length} 枚も一緒に消します。` : "";
+  $("#trash-message").textContent = `「${f.displayTitle}」を削除します。${images}`;
+  dlg.dataset.id = id;
+  dlg.returnValue = "";
+  dlg.showModal();
+  // 間違えて Enter で消さないよう、キャンセルを選んでおく
+  $("#trash-cancel").focus();
+}
+
+async function onTrashClosed() {
+  const dlg = $<HTMLDialogElement>("#trash-confirm");
+  const id = dlg.dataset.id ?? "";
+  if (dlg.returnValue === "delete" && id) await trashFragment(id);
+  else editor.focus();
+}
+
+async function trashFragment(id: string) {
+  await flushSave();
+  const f = ui.fragments.find((x) => x.id === id);
+  if (!f) return;
+  const trashed = await guard(backend.trashFragment(id));
+  if (trashed === null) return;
+  ui.fragments = ui.fragments.filter((x) => x.id !== id);
+  for (const a of f.attachments) imageUrls.delete(a.id);
+  // 開いていた断片を消したら、次の作業中の断片を開く
+  if (ui.currentId === id) {
+    ui.currentId = null;
+    const n = nextActive(id);
+    if (n) await selectFragment(n.id, false);
+    else await newFragment();
+  }
+  render();
+  editor.focus();
+  toast(trashed ? `「${f.displayTitle}」を削除しました（ゴミ箱から戻せます）` : `「${f.displayTitle}」を削除しました`);
+}
+
 /** アーカイブの折りたたみを開く・閉じる。開いた状態は覚えておく */
 function setArchiveOpen(open: boolean) {
   if (ui.archiveOpen === open) return;
@@ -305,6 +346,7 @@ function renderHeader() {
   arch.replaceChildren(archived ? unarchiveSvg(16) : archiveSvg(16));
   arch.setAttribute("aria-label", archived ? "作業中に戻す" : "アーカイブ");
   arch.title = archived ? "作業中に戻す" : "アーカイブ";
+  $("#trash-button").hidden = !f || isEmpty(f);
   $("#wrap-button").setAttribute("aria-pressed", String(wrapOn));
   renderMenu();
 }
@@ -424,6 +466,7 @@ function renderNav() {
       f.status === "archived"
         ? action(f, "作業中に戻す", unarchiveSvg(14), () => unarchive(f.id))
         : action(f, "アーカイブ", archiveSvg(14), () => archive(f.id)),
+      action(f, "削除", trashSvg(14), () => confirmTrash(f.id)),
     ];
     return h("div", { class: "row" + (selected ? " selected" : ""), "data-id": f.id }, [btn, h("span", { class: "row-actions" }, actions)]);
   };
@@ -1037,6 +1080,7 @@ function shell() {
       <span class="app-name">プロンプトメモ</span>
       <div class="spacer"></div>
       <button id="archive-button" class="icon-button" type="button"></button>
+      <button id="trash-button" class="icon-button" type="button" aria-label="削除" title="削除"></button>
       <button id="wrap-button" class="icon-button" type="button" aria-label="折り返し（Alt+Z）" title="折り返し（Alt+Z）">
         <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h18M3 12h15a3 3 0 0 1 0 6h-4M16 16l-2 2 2 2M3 18h7"></path></svg>
       </button>
@@ -1107,6 +1151,18 @@ src/lib/auth.ts の refreshToken · 0O 1lI</div>
         </div>
       </form>
     </dialog>
+    <dialog id="trash-confirm" class="confirm">
+      <form method="dialog">
+        <h2>断片を削除しますか？</h2>
+        <p id="trash-message"></p>
+        <p class="hint">${inVscode ? "保存先のファイルは OS のゴミ箱に移します。" : ""}アーカイブと違って一覧にも検索にも残りません。</p>
+        <div class="dialog-actions">
+          <span class="spacer"></span>
+          <button id="trash-cancel" type="submit" value="cancel">キャンセル</button>
+          <button id="trash-ok" type="submit" value="delete" class="danger-fill">削除</button>
+        </div>
+      </form>
+    </dialog>
     <div id="toasts" aria-live="polite"></div>
   </div>`;
 }
@@ -1122,6 +1178,12 @@ function wire() {
     if (f.status === "archived") unarchive(f.id);
     else archive(f.id);
   };
+  $("#trash-button").replaceChildren(trashSvg(16));
+  $("#trash-button").onclick = () => {
+    const f = current();
+    if (f) confirmTrash(f.id);
+  };
+  $("#trash-confirm").addEventListener("close", onTrashClosed);
   $("#wrap-button").onclick = () => {
     toggleWrap();
     editor.focus();

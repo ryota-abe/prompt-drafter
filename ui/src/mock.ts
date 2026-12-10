@@ -57,6 +57,8 @@ export function mockBackend(): Backend {
     __mockCopied: string[];
     /** コピーした画像の ID */
     __mockCopiedImages: string[];
+    /** 削除（ゴミ箱に移した）断片の ID */
+    __mockTrashed: string[];
     /** 保存先のフォルダーを開いた回数 */
     __mockOpenedFolder: number;
     /** ほかのエディタで書き換えたことにする（本文、または null で消す） */
@@ -66,6 +68,7 @@ export function mockBackend(): Backend {
   };
   w.__mockCopied = [];
   w.__mockCopiedImages = [];
+  w.__mockTrashed = [];
   w.__mockOpenedFolder = 0;
   const listeners: (() => void)[] = [];
   w.__mockExternalEdit = (id, body) => {
@@ -95,6 +98,13 @@ export function mockBackend(): Backend {
     },
     async deleteFragment(id) {
       fragments = fragments.filter((f) => f.id !== id);
+    },
+    async trashFragment(id) {
+      find(id);
+      fragments = fragments.filter((f) => f.id !== id);
+      for (const k of [...images.keys()]) if (k.startsWith(`${id}/`)) images.delete(k);
+      w.__mockTrashed.push(id);
+      return true;
     },
     async copyFragment(id) {
       const text = textToCopy(find(id).body);

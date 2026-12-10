@@ -136,6 +136,70 @@ await test("アーカイブ一覧のホバーアイコンで作業中に戻す",
   assert.equal(await archiveOpen(page), true);
 });
 
+await test("一覧の行の削除アイコンで、確かめてから断片を消す", async (page) => {
+  const n = await rows(page);
+  const row = page.locator("#nav .nav-body > .row").nth(1);
+  const id = await row.getAttribute("data-id");
+  const title = await row.locator(".row-title").textContent();
+  await row.hover();
+  await row.locator(".row-action[title=削除]").click();
+  await page.waitForSelector("#trash-confirm[open]");
+  assert.ok((await page.textContent("#trash-message")).includes(title));
+  // 既定はキャンセル。Enter でも Esc でも消さない
+  await page.keyboard.press("Enter");
+  await page.waitForSelector("#trash-confirm", { state: "hidden" });
+  await row.hover();
+  await row.locator(".row-action[title=削除]").click();
+  await page.keyboard.press("Escape");
+  await page.waitForSelector("#trash-confirm", { state: "hidden" });
+  assert.equal(await rows(page), n);
+  assert.deepEqual(await page.evaluate(() => window.__mockTrashed), []);
+  // 削除を押すと消える。開いている断片はそのまま
+  const selected = await selectedTitle(page);
+  await row.hover();
+  await row.locator(".row-action[title=削除]").click();
+  await page.click("#trash-ok");
+  await page.waitForSelector(".toast:has-text('削除しました')");
+  assert.equal(await rows(page), n - 1);
+  assert.equal(await page.locator(`#nav .row[data-id="${id}"]`).count(), 0);
+  assert.deepEqual(await page.evaluate(() => window.__mockTrashed), [id]);
+  assert.equal(await selectedTitle(page), selected);
+});
+
+await test("ヘッダーの削除ボタンで開いている断片を消し、次の断片を開く。アーカイブも消せる", async (page) => {
+  const title = await selectedTitle(page);
+  await page.click("#trash-button");
+  await page.click("#trash-ok");
+  await page.waitForSelector(".toast:has-text('削除しました')");
+  assert.notEqual(await selectedTitle(page), title);
+  assert.equal(await page.locator("#nav .row-title", { hasText: title }).count(), 0);
+  // Ctrl+P でも見つからない
+  await page.keyboard.press("Control+p");
+  await page.keyboard.type(title);
+  assert.equal(await page.locator(".switch-item").count(), 0);
+  await page.keyboard.press("Escape");
+  // アーカイブの断片も消せる
+  await showArchived(page);
+  const n = await archivedRows(page);
+  const row = page.locator("#nav .archive-rows .row").first();
+  await row.hover();
+  await row.locator(".row-action[title=削除]").click();
+  await page.click("#trash-ok");
+  await page.waitForFunction((n) => document.querySelectorAll("#nav .archive-rows .row").length === n - 1, n);
+  assert.equal(await archiveCount(page), n - 1);
+});
+
+await test("一覧の行は 1 件ずつ枠で囲み、すき間を空ける", async (page) => {
+  const boxes = await page.$$eval("#nav .nav-body > .row", (els) =>
+    els.map((e) => {
+      const r = e.getBoundingClientRect();
+      return { top: r.top, bottom: r.bottom, border: getComputedStyle(e).borderTopWidth };
+    }),
+  );
+  for (let i = 1; i < boxes.length; i++) assert.ok(boxes[i].top - boxes[i - 1].bottom >= 4, `行 ${i} のすき間`);
+  assert.ok(boxes.every((b) => b.border === "1px"));
+});
+
 await test("Ctrl+P で断片を検索して開く", async (page) => {
   await page.click(".cm-content");
   await page.keyboard.press("Control+p");

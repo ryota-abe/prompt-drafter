@@ -143,6 +143,26 @@ export class MemoStore {
     return this.write(id, { ...m, tags: normalizeTags(tags) });
   }
 
+  /**
+   * 断片を消す（本文のファイルと画像のフォルダー）。moveToTrash を渡すと OS のゴミ箱に移し、
+   * 移せなかったものはそのまま消す。すべてゴミ箱に移せたら true
+   */
+  async remove(id: string, moveToTrash?: (p: string) => Promise<void>): Promise<boolean> {
+    const targets = [this.mdPath(id), this.imageDir(id)].filter((p) => fs.existsSync(p));
+    let trashed = !!moveToTrash;
+    for (const p of targets) {
+      this.touch(p);
+      try {
+        if (!moveToTrash) throw new Error("no trash");
+        await moveToTrash(p);
+      } catch {
+        trashed = false;
+        fs.rmSync(p, { recursive: true, force: true });
+      }
+    }
+    return trashed;
+  }
+
   delete(id: string) {
     const p = this.mdPath(id);
     this.touch(p);
