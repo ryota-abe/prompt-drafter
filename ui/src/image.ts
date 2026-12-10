@@ -1,7 +1,8 @@
 // 断片に添付する画像（docs/image-attachments.md）。
 
-/** 1 枚の大きさの上限（Rust の drafter-core::attachment と同じ） */
-export const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
+import { MAX_IMAGE_BYTES } from "./memo";
+
+export { MAX_IMAGE_BYTES };
 /** 添付できる形式 */
 export const IMAGE_TYPES = ["image/png", "image/jpeg", "image/gif", "image/webp"];
 
@@ -30,4 +31,21 @@ export function imageProblem(file: Pick<File, "type" | "size">): string | null {
   if (!IMAGE_TYPES.includes(file.type)) return "PNG・JPEG・GIF・WebP の画像だけ添付できます";
   if (file.size > MAX_IMAGE_BYTES) return "画像が大きすぎます（10MB まで）";
   return null;
+}
+
+/** 画像（data URL）をクリップボードに入れる。PNG 以外は PNG にしてから入れる（クリップボードは PNG しか受け付けないため） */
+export async function copyImageToClipboard(dataUrl: string): Promise<void> {
+  try {
+    let blob = await (await fetch(dataUrl)).blob();
+    if (blob.type !== "image/png") {
+      // GIF は最初のコマだけになる
+      const bmp = await createImageBitmap(blob);
+      const canvas = new OffscreenCanvas(bmp.width, bmp.height);
+      canvas.getContext("2d")!.drawImage(bmp, 0, 0);
+      blob = await canvas.convertToBlob({ type: "image/png" });
+    }
+    await navigator.clipboard.write([new ClipboardItem({ "image/png": blob })]);
+  } catch (e) {
+    throw new Error(`画像をクリップボードに入れられませんでした（${e instanceof Error ? e.message : String(e)}）`);
+  }
 }

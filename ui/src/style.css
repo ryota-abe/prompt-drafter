@@ -1,4 +1,4 @@
-/* 配色は UI モック（プロンプト下書きツール UIモック）に合わせる */
+/* 配色。VS Code の中では、下の body.in-vscode で VS Code のテーマの色に置き換える */
 :root {
   --bg: #ffffff;
   --panel: #f7f7f5;
@@ -21,14 +21,6 @@
   --danger: #b3261e;
   --sel: #cfdaf6;
   --shadow: 0 8px 24px rgba(0, 0, 0, 0.14);
-  --g0: #2f5bd3;
-  --g1: #c2410c;
-  --g2: #15803d;
-  --g3: #a21caf;
-  --g4: #0e7490;
-  --g5: #b45309;
-  --g6: #be123c;
-  --g7: #4d7c0f;
   --sans: "Yu Gothic UI", "Meiryo UI", "Noto Sans JP", "Noto Sans CJK JP", system-ui, sans-serif;
   --mono: "Cascadia Mono", "JetBrains Mono", Consolas, "Noto Sans Mono CJK JP", monospace;
   /* エディタ本文のフォント。表示設定で選ぶと、選んだフォントのあとに --sans を付けた値で上書きする */
@@ -170,11 +162,8 @@ mark {
   right: 0;
   min-width: 200px;
 }
-/* ヘッダーの空き。ここを掴んでウィンドウを動かす（data-tauri-drag-region は子要素には効かない） */
-.drag-spacer {
+#header .spacer {
   flex: 1;
-  align-self: stretch;
-  min-width: 24px;
 }
 
 /* ---- メニュー ---- */
@@ -230,7 +219,7 @@ mark {
   min-height: 0;
 }
 #nav {
-  flex: 0 0 200px;
+  flex: 0 0 clamp(260px, 38%, 520px);
   min-width: 0;
   overflow: hidden;
   border-right: 1px solid var(--line);
@@ -275,12 +264,6 @@ mark {
   flex: 1;
   overflow-y: auto;
   min-height: 0;
-}
-.nav-section {
-  padding: 8px 10px 2px;
-  font-size: 10px;
-  font-weight: 700;
-  color: var(--muted);
 }
 .nav-empty {
   padding: 6px 10px;
@@ -356,8 +339,7 @@ mark {
 .row:not(.selected):hover {
   --row-bg: var(--panel-2);
 }
-.row-title,
-.row-preview {
+.row-title {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -374,21 +356,147 @@ mark {
 .switch-main.short .row-title:first-child {
   color: var(--text);
 }
+/* 本文の先頭 2 行 */
 .row-preview {
   font-size: 11px;
-  color: var(--muted);
+  color: var(--text-2);
+  white-space: pre-line;
+  overflow: hidden;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+  overflow-wrap: anywhere;
 }
-.nav-filter {
-  border: none;
-  background: transparent;
-  text-align: left;
-  padding: 6px 10px;
+.row-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 6px;
   font-size: 11px;
   color: var(--muted);
-  border-top: 1px solid var(--line);
+  margin-top: 2px;
 }
-.nav-filter:hover {
+.row-images::before {
+  content: "· ";
+}
+.tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 0 6px;
+  border-radius: 9px;
+  background: var(--chip-bg);
+  color: var(--chip-fg);
+  font-size: 11px;
+  line-height: 18px;
+  white-space: nowrap;
+}
+
+/* 状態の切り替えとタグの絞り込み（件数つき） */
+.status-tabs {
+  display: flex;
+  gap: 4px;
+  padding: 0 6px 4px;
+}
+.status-tab,
+.tag-filter {
+  border: 1px solid var(--line-strong);
+  background: transparent;
+  color: var(--text-2);
+  border-radius: 6px;
+  padding: 2px 8px;
+  min-height: 26px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+}
+.status-tab {
+  flex: 1;
+  justify-content: center;
+}
+.status-tab:hover,
+.tag-filter:hover {
+  background: var(--panel-2);
+}
+.status-tab[aria-pressed="true"],
+.tag-filter[aria-pressed="true"] {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--accent-text);
+}
+.count {
+  font-size: 11px;
+  opacity: 0.75;
+  font-variant-numeric: tabular-nums;
+}
+.tag-filters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  padding: 2px 6px 6px;
+  border-bottom: 1px solid var(--line);
+  max-height: 96px;
+  overflow-y: auto;
+}
+.tag-filter {
+  border-radius: 13px;
+  min-height: 24px;
+  font-size: 11px;
+}
+.tag-filter.none {
+  font-style: italic;
+}
+
+/* 開いている断片のタグ */
+.tagbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  padding: 6px 10px 0;
+  min-height: 30px;
+}
+.tagbar[hidden] {
+  display: none;
+}
+.tag-remove {
+  border: none;
+  background: transparent;
+  color: inherit;
+  padding: 0 0 0 2px;
+  font-size: 12px;
+  line-height: 1;
+  opacity: 0.7;
+}
+.tag-remove:hover {
+  opacity: 1;
+}
+.tag-add {
+  border: 1px dashed var(--line-strong);
+  background: transparent;
+  color: var(--muted);
+  border-radius: 9px;
+  padding: 0 8px;
+  font-size: 11px;
+  line-height: 18px;
+}
+.tag-add:hover {
   color: var(--text);
+  border-color: var(--muted);
+}
+#tag-input {
+  border: 1px solid var(--accent);
+  background: var(--bg);
+  color: var(--text);
+  border-radius: 9px;
+  padding: 0 8px;
+  font: inherit;
+  font-size: 12px;
+  height: 22px;
+  width: 180px;
+  outline: none;
 }
 
 #pane {
@@ -957,8 +1065,38 @@ dialog label.check input {
   color: #fff;
 }
 
-@media (max-width: 520px) {
+@media (max-width: 600px) {
   #nav {
-    flex-basis: 160px;
+    flex-basis: 200px;
   }
+}
+
+/* ---- VS Code のテーマに合わせる ---- */
+body.in-vscode {
+  --bg: var(--vscode-editor-background);
+  --panel: var(--vscode-sideBar-background, var(--vscode-editor-background));
+  --panel-2: var(--vscode-list-hoverBackground);
+  --line: var(--vscode-editorGroup-border, var(--vscode-panel-border));
+  --line-strong: var(--vscode-input-border, var(--vscode-editorWidget-border, var(--vscode-panel-border)));
+  --text: var(--vscode-foreground);
+  --text-2: var(--vscode-foreground);
+  --muted: var(--vscode-descriptionForeground);
+  --accent: var(--vscode-button-background);
+  --accent-2: var(--vscode-button-hoverBackground);
+  --accent-text: var(--vscode-button-foreground);
+  --chip-bg: var(--vscode-badge-background);
+  --chip-fg: var(--vscode-badge-foreground);
+  --chip-n-bg: var(--vscode-list-hoverBackground);
+  --mark: var(--vscode-editor-findMatchHighlightBackground);
+  --sel: var(--vscode-editor-selectionBackground);
+  --danger: var(--vscode-errorForeground);
+  --shadow: 0 8px 24px var(--vscode-widget-shadow, rgba(0, 0, 0, 0.3));
+  --warn-bg: var(--vscode-inputValidation-warningBackground, var(--vscode-editorWidget-background));
+  --warn-line: var(--vscode-inputValidation-warningBorder, var(--vscode-editorWidget-border));
+  --warn-fg: var(--vscode-foreground);
+  color-scheme: light;
+}
+body.in-vscode.vscode-dark,
+body.in-vscode.vscode-high-contrast:not(.vscode-high-contrast-light) {
+  color-scheme: dark;
 }

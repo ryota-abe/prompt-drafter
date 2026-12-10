@@ -1,17 +1,10 @@
-// ブラウザで UI を動かすための仮のバックエンド（Tauri の外でだけ使う）。
+// ブラウザで UI を動かすための仮のバックエンド（VS Code の外でだけ使う）。
 
-import type { Attachment, Backend, Fragment, ImportSummary, Status } from "./api";
+import type { Attachment, Backend, Fragment, Status } from "./api";
+import { MAX_ATTACHMENTS, normalizeTags, sniffImage, textToCopy, titleOf } from "./memo";
 
 const now = Date.now();
 const DAY = 86400_000;
-
-/** Rust 側（drafter-core::title）と同じく、空行を除いた 1 行目をタイトルにする */
-function titleOf(body: string): string {
-  const first = body.split("\n").find((l) => l.trim()) ?? "";
-  const line = first.trim().replace(/^[#\-* ]+/, "").split(/\s+/).filter(Boolean).join(" ");
-  if (!line) return "無題";
-  return [...line].length > 40 ? [...line].slice(0, 40).join("") + "…" : line;
-}
 
 let seq = 0;
 function frag(body: string, opts: Partial<Fragment> = {}): Fragment {
@@ -21,6 +14,7 @@ function frag(body: string, opts: Partial<Fragment> = {}): Fragment {
     id: `f-${seq}`,
     body,
     status: "active",
+    tags: [],
     createdAt: t,
     updatedAt: t,
     displayTitle: "",
@@ -31,13 +25,14 @@ function frag(body: string, opts: Partial<Fragment> = {}): Fragment {
 }
 
 let fragments: Fragment[] = [
-  frag("認証のトークン更新を修正\n\nsrc/lib/auth.ts の refreshToken を feature/login の変更に合わせて修正してください。\nただし "),
+  frag("認証のトークン更新を修正\n\nsrc/lib/auth.ts の refreshToken を feature/login の変更に合わせて修正してください。\nただし ", { tags: ["あとで"] }),
   frag("決済画面のE2Eテスト方針\n現状の Playwright 構成を踏まえて、決済画面のE2Eテスト方針を提案してください。", {
     updatedAt: now - 38 * 60_000,
+    tags: ["調査"],
   }),
-  frag("決済Webhookの再送設計\n失敗時のバックオフと冪等性の扱いを整理して。"),
+  frag("決済Webhookの再送設計\n失敗時のバックオフと冪等性の扱いを整理して。", { tags: ["調査", "あとで"] }),
   frag("terraform/main.tf の差分を説明して", { updatedAt: now - DAY }),
-  frag("いつもの締め：テストを追加し既存テストが通ることを確認してください。"),
+  frag("いつもの締め：テストを追加し既存テストが通ることを確認してください。", { tags: ["定型"] }),
   frag("インフラの指摘に対応して\nhttps://github.com/example/infra/pull/42", { status: "archived", updatedAt: now - 2 * DAY }),
   ...Array.from({ length: 3 }, (_, i) => frag(`使い終えたプロンプト ${i + 1}`, { status: "archived" as Status, updatedAt: now - DAY * (i + 3) })),
 ];
@@ -57,34 +52,28 @@ export function mockBackend(): Backend {
   };
   // 添付した画像の中身（ID → 形式と base64）
   const images = new Map<string, { mime: string; data: string }>();
-  const sniff = (b64: string) => {
-    const head = atob(b64.slice(0, 16));
-    if (head.startsWith("\x89PNG")) return "image/png";
-    if (head.startsWith("\xff\xd8\xff")) return "image/jpeg";
-    if (head.startsWith("GIF8")) return "image/gif";
-    if (head.startsWith("RIFF") && head.slice(8, 12) === "WEBP") return "image/webp";
-    return null;
-  };
   const w = window as unknown as {
     /** コピーした本文 */
     __mockCopied: string[];
     /** コピーした画像の ID */
     __mockCopiedImages: string[];
-    __mockHidden: number;
-    /** 書き出したファイル（パス → 中身）。E2E から読み書きする */
-    __mockFiles: Record<string, string>;
-    /** ホットキーで呼び出したことにする */
-    __mockSummon: () => void;
-    /** ホットキーを登録できなかったことにする（読み込む前に入れておく） */
-    __mockHotkeyProblem?: string;
+    /** 保存先のフォルダーを開いた回数 */
+    __mockOpenedFolder: number;
+    /** ほかのエディタで書き換えたことにする（本文、または null で消す） */
+    __mockExternalEdit: (id: string, body: string | null) => void;
+    /** 今の断片 */
+    __mockFragments: () => Fragment[];
   };
   w.__mockCopied = [];
   w.__mockCopiedImages = [];
-  w.__mockHidden = 0;
-  w.__mockFiles = {};
-  let summoned: (() => void) | null = null;
-  w.__mockSummon = () => summoned?.();
-  let lastExport: string | null = null;
+  w.__mockOpenedFolder = 0;
+  const listeners: (() => void)[] = [];
+  w.__mockExternalEdit = (id, body) => {
+    if (body === null) fragments = fragments.filter((f) => f.id !== id);
+    else update(id, { body });
+    for (const cb of listeners) cb();
+  };
+  w.__mockFragments = () => structuredClone(fragments);
 
   const api: Backend = {
     async listFragments() {
@@ -101,27 +90,29 @@ export function mockBackend(): Backend {
     async setStatus(id, s) {
       return update(id, { status: s });
     },
+    async setTags(id, tags) {
+      return update(id, { tags: normalizeTags(tags) });
+    },
     async deleteFragment(id) {
       fragments = fragments.filter((f) => f.id !== id);
     },
     async copyFragment(id) {
-      const lines = find(id).body.split("\n");
-      while (lines.length && !lines[0].trim()) lines.shift();
-      const text = lines.join("\n").trimEnd();
+      const text = textToCopy(find(id).body);
       if (!text) throw new Error("本文が空です");
       w.__mockCopied.push(text);
     },
-    async addAttachment(fragmentId, name, data) {
+    async addAttachment(fragmentId, data) {
       const f = find(fragmentId);
-      const mime = sniff(data);
+      const bytes = Uint8Array.from(atob(data.slice(0, 24)), (c) => c.charCodeAt(0));
+      const mime = sniffImage(bytes);
       if (!mime) throw new Error("PNG・JPEG・GIF・WebP の画像だけ添付できます");
-      if (f.attachments.length >= 20) throw new Error("画像は 1 つの断片に 20 枚までです");
+      if (f.attachments.length >= MAX_ATTACHMENTS) throw new Error(`画像は 1 つの断片に ${MAX_ATTACHMENTS} 枚までです`);
+      const position = (f.attachments.at(-1)?.position ?? 0) + 1;
       const a: Attachment = {
-        id: crypto.randomUUID(),
+        id: `${fragmentId}/${position}`,
         fragmentId,
-        position: f.attachments.length ? f.attachments[f.attachments.length - 1].position + 1 : 0,
+        position,
         mime,
-        name,
         size: atob(data).length,
         createdAt: Date.now(),
       };
@@ -143,44 +134,6 @@ export function mockBackend(): Backend {
       if (!images.has(id)) throw new Error("画像が見つかりません");
       w.__mockCopiedImages.push(id);
     },
-    async pickExportPath(defaultName) {
-      return defaultName;
-    },
-    async pickImportPath() {
-      return lastExport ?? Object.keys(w.__mockFiles)[0] ?? null;
-    },
-    async exportData(path) {
-      const strip = ({ displayTitle: _d, attachments: _a, ...f }: Fragment) => f;
-      const attachments = fragments.flatMap((f) =>
-        f.attachments.map(({ size: _s, ...a }) => ({ ...a, data: images.get(a.id)!.data })),
-      );
-      const data = { format: "prompt-memo-export", version: 1, exportedAt: Date.now(), fragments: fragments.map(strip), attachments };
-      w.__mockFiles[path] = JSON.stringify(data, null, 2);
-      lastExport = path;
-      return fragments.length;
-    },
-    async importData(path) {
-      const text = w.__mockFiles[path];
-      if (text === undefined) throw new Error(`${path} を読めませんでした`);
-      const data = JSON.parse(text);
-      if (data.format !== "prompt-memo-export") throw new Error("プロンプトメモの書き出しファイルではありません");
-      const sum: ImportSummary = { fragmentsAdded: 0, fragmentsUpdated: 0, fragmentsSkipped: 0, attachmentsAdded: 0 };
-      type FileAttachment = Omit<Attachment, "size"> & { data: string };
-      const fileImages = (data.attachments ?? []) as FileAttachment[];
-      const withImages = (x: Omit<Fragment, "displayTitle" | "attachments">): Fragment => {
-        const list = fileImages.filter((a) => a.fragmentId === x.id);
-        for (const a of list) images.set(a.id, { mime: a.mime, data: a.data });
-        sum.attachmentsAdded += list.length;
-        return { ...x, displayTitle: titleOf(x.body), attachments: list.map(({ data, ...a }) => ({ ...a, size: atob(data).length })) };
-      };
-      for (const x of data.fragments ?? []) {
-        const local = fragments.find((y) => y.id === x.id);
-        if (!local) (fragments.push(withImages(x)), sum.fragmentsAdded++);
-        else if (x.updatedAt > local.updatedAt) (fragments = fragments.map((y) => (y.id === x.id ? withImages(x) : y)), sum.fragmentsUpdated++);
-        else sum.fragmentsSkipped++;
-      }
-      return sum;
-    },
     async getUiSetting(key) {
       try {
         return localStorage.getItem(`memo.ui.${key}`);
@@ -193,17 +146,14 @@ export function mockBackend(): Backend {
         localStorage.setItem(`memo.ui.${key}`, value);
       } catch {}
     },
-    async hotkeyProblem() {
-      return w.__mockHotkeyProblem ?? null;
+    async openFolder() {
+      w.__mockOpenedFolder++;
     },
-    async hideWindow() {
-      w.__mockHidden++;
-    },
-    onSummoned(cb) {
-      summoned = cb;
+    onChanged(cb) {
+      listeners.push(cb);
     },
   };
-  // Tauri と同じく、戻り値は毎回コピーにする（UI 側の変更がモックの状態に混ざらないように）
+  // 拡張と同じく、戻り値は毎回コピーにする（UI 側の変更がモックの状態に混ざらないように）
   const rec = api as unknown as Record<string, (...a: unknown[]) => unknown>;
   for (const k of Object.keys(rec)) {
     if (k.startsWith("on")) continue;

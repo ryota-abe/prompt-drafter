@@ -1,40 +1,10 @@
-// バックエンド（Tauri の Rust 側）との境界。
-// Tauri の外（ブラウザでの開発・E2E）では mock.ts の実装に切り替える。
+// 画面（Webview）と拡張（ext/extension.ts）との境界。
+// VS Code の外（ブラウザでの開発・E2E）では mock.ts の実装に切り替える。
 
-export type Status = "active" | "archived";
+import { copyImageToClipboard } from "./image";
+import type { Fragment, Status } from "./memo";
 
-export interface Fragment {
-  id: string;
-  body: string;
-  status: Status;
-  createdAt: number;
-  updatedAt: number;
-  /** 本文の 1 行目から作ったタイトル（コミットメッセージと同じ扱い） */
-  displayTitle: string;
-  /** 添付した画像（添付した順。中身は attachmentData で読む） */
-  attachments: Attachment[];
-}
-
-/** 断片に添付した画像（docs/image-attachments.md） */
-export interface Attachment {
-  id: string;
-  fragmentId: string;
-  position: number;
-  mime: string;
-  /** 元のファイル名（ドロップしたとき） */
-  name: string | null;
-  /** 大きさ（バイト） */
-  size: number;
-  createdAt: number;
-}
-
-/** データの読み込みの結果（件数） */
-export interface ImportSummary {
-  fragmentsAdded: number;
-  fragmentsUpdated: number;
-  fragmentsSkipped: number;
-  attachmentsAdded: number;
-}
+export type { Attachment, Fragment, Status } from "./memo";
 
 export interface Backend {
   /** すべての断片（作業中もアーカイブも） */
@@ -42,77 +12,93 @@ export interface Backend {
   createFragment(body: string): Promise<Fragment>;
   updateBody(id: string, body: string): Promise<Fragment>;
   setStatus(id: string, status: Status): Promise<Fragment>;
+  setTags(id: string, tags: string[]): Promise<Fragment>;
   deleteFragment(id: string): Promise<void>;
   /** 本文をクリップボードにコピーする（アーカイブはしない） */
   copyFragment(id: string): Promise<void>;
 
   /** 断片に画像を添付する。data は画像のバイト列の base64 */
-  addAttachment(fragmentId: string, name: string | null, data: string): Promise<Fragment>;
+  addAttachment(fragmentId: string, data: string): Promise<Fragment>;
   removeAttachment(id: string): Promise<Fragment>;
   /** 添付した画像の中身（data URL） */
   attachmentData(id: string): Promise<string>;
   /** 添付した画像をクリップボードにコピーする */
   copyAttachment(id: string): Promise<void>;
 
-  /** 書き出し先を選ぶ。キャンセルなら null */
-  pickExportPath(defaultName: string): Promise<string | null>;
-  /** 読み込むファイルを選ぶ。キャンセルなら null */
-  pickImportPath(): Promise<string | null>;
-  /** すべてのデータを書き出し、書き出した断片の数を返す */
-  exportData(path: string): Promise<number>;
-  /** 書き出したファイルを読み込んで統合する */
-  importData(path: string): Promise<ImportSummary>;
-
-  /** 画面の設定（表示設定、補完の除外リストなど）。設定 DB に保存する */
+  /** 画面の設定（表示設定、補完の除外リストなど） */
   getUiSetting(key: string): Promise<string | null>;
   setUiSetting(key: string, value: string): Promise<void>;
-  /** ホットキーを登録できなかったときの理由 */
-  hotkeyProblem(): Promise<string | null>;
-  hideWindow(): Promise<void>;
+  /** 保存先のフォルダーをエクスプローラーで開く */
+  openFolder(): Promise<void>;
 
-  /** ホットキーやトレイから呼び出された */
-  onSummoned(cb: () => void): void;
+  /** ほかのエディタでファイルが書き換わった */
+  onChanged(cb: () => void): void;
 }
 
-export const inTauri = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
+interface VsCodeApi {
+  postMessage(m: unknown): void;
+}
+declare const acquireVsCodeApi: (() => VsCodeApi) | undefined;
 
-async function tauriBackend(): Promise<Backend> {
-  const { invoke } = await import("@tauri-apps/api/core");
-  const { listen } = await import("@tauri-apps/api/event");
+export const inVscode = typeof acquireVsCodeApi === "function";
+
+/** 拡張に呼び出しを送り、返事を待つ */
+function vscodeBackend(): Backend {
+  const vscode = acquireVsCodeApi!();
+  let seq = 0;
+  const pending = new Map<number, { resolve: (v: unknown) => void; reject: (e: Error) => void }>();
+  const listeners: (() => void)[] = [];
+  window.addEventListener("message", (e: MessageEvent) => {
+    const m = e.data;
+    if (m?.kind === "reply") {
+      const p = pending.get(m.id);
+      if (!p) return;
+      pending.delete(m.id);
+      if (m.ok) p.resolve(m.value);
+      else p.reject(new Error(m.error));
+    } else if (m?.kind === "event" && m.name === "changed") {
+      for (const cb of listeners) cb();
+    }
+  });
+  const call = <T>(method: string, ...args: unknown[]) =>
+    new Promise<T>((resolve, reject) => {
+      const id = ++seq;
+      pending.set(id, { resolve: resolve as (v: unknown) => void, reject });
+      vscode.postMessage({ kind: "call", id, method, args });
+    });
+
+  // VS Code は Webview の中で押したキーを自分のキー割り当てにも渡す（Ctrl+P でクイックオープンが開くなど）。
+  // 画面が処理したキー（preventDefault したもの）は、ウィンドウに届く前に止めて渡さない。
+  document.addEventListener("keydown", (e) => {
+    if (e.defaultPrevented) e.stopPropagation();
+  });
+
   return {
-    listFragments: () => invoke("list_fragments"),
-    createFragment: (body) => invoke("create_fragment", { body }),
-    updateBody: (id, body) => invoke("update_body", { id, body }),
-    setStatus: (id, status) => invoke("set_status", { id, status }),
-    deleteFragment: (id) => invoke("delete_fragment", { id }),
-    copyFragment: (id) => invoke("copy_fragment", { id }),
-    addAttachment: (fragmentId, name, data) => invoke("add_attachment", { fragmentId, name, data }),
-    removeAttachment: (id) => invoke("remove_attachment", { id }),
-    attachmentData: (id) => invoke("attachment_data", { id }),
-    copyAttachment: (id) => invoke("copy_attachment", { id }),
-    async pickExportPath(defaultName) {
-      const { save } = await import("@tauri-apps/plugin-dialog");
-      return (await save({ defaultPath: defaultName, filters: [{ name: "JSON", extensions: ["json"] }] })) ?? null;
+    listFragments: () => call("listFragments"),
+    createFragment: (body) => call("createFragment", body),
+    updateBody: (id, body) => call("updateBody", id, body),
+    setStatus: (id, status) => call("setStatus", id, status),
+    setTags: (id, tags) => call("setTags", id, tags),
+    deleteFragment: (id) => call("deleteFragment", id),
+    copyFragment: (id) => call("copyFragment", id),
+    addAttachment: (fragmentId, data) => call("addAttachment", fragmentId, data),
+    removeAttachment: (id) => call("removeAttachment", id),
+    attachmentData: (id) => call("attachmentData", id),
+    async copyAttachment(id) {
+      // 拡張の API は文字列しかクリップボードに入れられないので、画面の側で入れる
+      await copyImageToClipboard(await call<string>("attachmentData", id));
     },
-    async pickImportPath() {
-      const { open } = await import("@tauri-apps/plugin-dialog");
-      const r = await open({ filters: [{ name: "JSON", extensions: ["json"] }] });
-      return typeof r === "string" ? r : null;
-    },
-    exportData: (path) => invoke("export_data", { path }),
-    importData: (path) => invoke("import_data", { path }),
-    getUiSetting: (key) => invoke("get_ui_setting", { key }),
-    setUiSetting: (key, value) => invoke("set_ui_setting", { key, value }),
-    hotkeyProblem: () => invoke("hotkey_problem"),
-    hideWindow: () => invoke("hide_window"),
-    onSummoned(cb) {
-      listen("summoned", () => cb());
+    getUiSetting: (key) => call("getUiSetting", key),
+    setUiSetting: (key, value) => call("setUiSetting", key, value),
+    openFolder: () => call("openFolder"),
+    onChanged(cb) {
+      listeners.push(cb);
     },
   };
 }
 
 export async function createBackend(): Promise<Backend> {
-  if (inTauri) return tauriBackend();
+  if (inVscode) return vscodeBackend();
   const { mockBackend } = await import("./mock");
   return mockBackend();
 }

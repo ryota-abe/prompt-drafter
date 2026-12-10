@@ -1,5 +1,5 @@
 import "./style.css";
-import { type Backend, type Fragment, createBackend, inTauri } from "./api";
+import { type Backend, type Fragment, createBackend, inVscode } from "./api";
 import { type DraftEditor, createEditor } from "./editor";
 import { archiveSvg, copySvg, h, revealWithMargin, timeEl, unarchiveSvg } from "./dom";
 import {
@@ -23,6 +23,8 @@ interface UiState {
   currentId: string | null;
   /** 横の一覧に出す側 */
   filter: "active" | "archived";
+  /** 一覧をタグで絞る。null はすべて、TAG_NONE はタグなし */
+  tag: string | null;
   listHidden: boolean;
   menuOpen: boolean;
 }
@@ -33,9 +35,13 @@ const ui: UiState = {
   fragments: [],
   currentId: null,
   filter: "active",
+  tag: null,
   listHidden: false,
   menuOpen: false,
 };
+
+/** 一覧の絞り込みで「タグなし」を表す値（タグには使えない文字を含む） */
+const TAG_NONE = "\u0000none";
 
 const $ = <T extends HTMLElement>(sel: string) => document.querySelector(sel) as T;
 const current = () => ui.fragments.find((f) => f.id === ui.currentId) ?? null;
@@ -165,6 +171,7 @@ async function selectFragment(id: string | null, focus = true) {
     guard(backend.deleteFragment(prev.id));
   }
   ui.currentId = id;
+  tagInputOpen = false;
   editor.setDoc(current()?.body ?? "");
   render();
   if (focus) editor.focus();
@@ -176,8 +183,10 @@ async function newFragment(body = "", open = true) {
     editor.focus();
     return;
   }
-  const f = await guard(backend.createFragment(body));
+  let f = await guard(backend.createFragment(body));
   if (!f) return;
+  // タグで絞っているときは、そのタグを付けておく（作ったものが一覧から消えないように）
+  if (open && ui.tag && ui.tag !== TAG_NONE) f = (await guard(backend.setTags(f.id, [ui.tag]))) ?? f;
   upsert(f);
   if (open) {
     ui.filter = "active";
@@ -242,6 +251,33 @@ async function selectionToFragment() {
   await newFragment(text, false);
 }
 
+/** ほかのエディタでファイルが書き換わったら読み直す。今の断片の本文が変わっていればエディタも入れ替える */
+async function reloadFragments() {
+  const list = await guard(backend.listFragments());
+  if (!list) return;
+  const cur = current();
+  const next = list.find((f) => f.id === ui.currentId);
+  const editing = pendingSave?.id === ui.currentId;
+  ui.fragments = list;
+  if (cur && !next) {
+    // 開いていた断片が消えた
+    ui.currentId = null;
+    const n = nextActive("");
+    if (n) await selectFragment(n.id, false);
+    else await newFragment();
+    return;
+  }
+  if (next) {
+    if (editing && cur) {
+      // 打ちかけの本文は手元のものを残す（保存すると外の変更を上書きする）
+      next.body = cur.body;
+    } else if (cur && next.body !== editor.getDoc()) {
+      editor.setDoc(next.body);
+    }
+  }
+  render();
+}
+
 async function loadFragments(focus = true) {
   ui.fragments = (await guard(backend.listFragments())) ?? [];
   const keep = ui.fragments.find((f) => f.id === ui.currentId && f.status === "active");
@@ -278,24 +314,43 @@ function closeMenu() {
 
 // ---- 描画：一覧 ---------------------------------------------------------------
 
-/** 1行で詰めて表示できる短い断片か */
+/** 本文がタイトルの 1 行だけの短い断片か */
 function isShort(f: Fragment) {
-  const text = f.body.trim();
-  return !text.includes("\n") && text.length <= 48;
+  return !previewText(f);
 }
 
-/** タイトル（1行目）より後ろの本文を1行に詰めたもの。1行しかなければ本文全体 */
+/** タイトル（1行目）より後ろの本文。空行を除いた先頭の数行 */
 function previewText(f: Fragment) {
-  const lines = f.body.trim().split("\n");
-  const rest = lines.slice(1).join(" ").replace(/\s+/g, " ").trim();
-  return rest || lines[0].replace(/\s+/g, " ").trim();
+  const lines = f.body.split("\n").map((l) => l.trim()).filter(Boolean);
+  return lines.slice(1, 4).join("\n");
 }
 
+function tagChip(t: string) {
+  return h("span", { class: "tag" }, t);
+}
+
+/** 一覧と Ctrl+P の 1 件：タイトル、本文の先頭 2 行、タグと日時と画像の枚数 */
 function rowContent(f: Fragment) {
-  const images = f.attachments.length ? ` · 画像 ${f.attachments.length} 枚` : "";
-  // 短い断片は本文がタイトルに収まるので、2段目は日時だけにする
-  const tail = isShort(f) ? "" : ` · ${previewText(f)}`;
-  return [h("span", { class: "row-title" }, f.displayTitle), h("span", { class: "row-preview" }, [timeEl(f.updatedAt), `${images}${tail}`])];
+  const preview = previewText(f);
+  const meta = h("span", { class: "row-meta" }, [
+    ...f.tags.map(tagChip),
+    timeEl(f.updatedAt),
+    f.attachments.length ? h("span", { class: "row-images" }, `画像 ${f.attachments.length} 枚`) : null,
+  ]);
+  return [h("span", { class: "row-title" }, f.displayTitle), preview ? h("span", { class: "row-preview" }, preview) : null, meta];
+}
+
+function matchesTag(f: Fragment) {
+  if (ui.tag === null) return true;
+  if (ui.tag === TAG_NONE) return !f.tags.length;
+  return f.tags.includes(ui.tag);
+}
+
+/** 使われているタグ（多い順、同じなら名前順） */
+function allTags(list = ui.fragments): string[] {
+  const count = new Map<string, number>();
+  for (const f of list) if (!isEmpty(f)) for (const t of f.tags) count.set(t, (count.get(t) ?? 0) + 1);
+  return [...count.keys()].sort((a, b) => count.get(b)! - count.get(a)! || a.localeCompare(b, "ja"));
 }
 
 function renderNav() {
@@ -305,12 +360,57 @@ function renderNav() {
   const byNew = (a: Fragment, b: Fragment) => b.updatedAt - a.updatedAt;
   // 空の断片（新しく作って何も書いていないもの）は一覧に出さない
   const shown = ui.fragments.filter((f) => !isEmpty(f) || f.id === ui.currentId);
-  const active = shown.filter((f) => f.status === "active").sort(byNew);
-  const archived = shown.filter((f) => f.status === "archived").sort(byNew);
+  const counts = { active: 0, archived: 0 };
+  for (const f of shown) counts[f.status]++;
+  const inStatus = shown.filter((f) => f.status === ui.filter);
+  const list = inStatus.filter(matchesTag).sort(byNew);
 
   const head = h("div", { class: "nav-head" }, [
     h("button", { class: "nav-search", type: "button", onclick: () => openSwitcher() }, [h("span", {}, "検索"), h("kbd", {}, "Ctrl+P")]),
-    h("button", { class: "icon-button", type: "button", "aria-label": "新しい断片（Ctrl+N）", title: "新しい断片（Ctrl+N）", onclick: () => newFragment() }, "＋"),
+    h("button", { class: "icon-button nav-new", type: "button", "aria-label": "新しい断片（Ctrl+N）", title: "新しい断片（Ctrl+N）", onclick: () => newFragment() }, "＋"),
+  ]);
+
+  // 状態の切り替え（件数つき）
+  const statusTab = (status: "active" | "archived", label: string) =>
+    h(
+      "button",
+      {
+        class: "status-tab",
+        type: "button",
+        "data-status": status,
+        "aria-pressed": String(ui.filter === status),
+        onclick: () => {
+          ui.filter = status;
+          renderNav();
+        },
+      },
+      [label, h("span", { class: "count" }, String(counts[status]))],
+    );
+  const tabs = h("div", { class: "status-tabs" }, [statusTab("active", "作業中"), statusTab("archived", "アーカイブ")]);
+
+  // タグで絞る（件数は今の状態の中で数える）
+  const tagCount = (t: string | null) => inStatus.filter((f) => (t === null ? true : t === TAG_NONE ? !f.tags.length : f.tags.includes(t))).length;
+  const tagButton = (t: string | null, label: string) =>
+    h(
+      "button",
+      {
+        class: "tag-filter" + (t === TAG_NONE ? " none" : ""),
+        type: "button",
+        "data-tag": t ?? "",
+        "aria-pressed": String(ui.tag === t),
+        onclick: () => {
+          ui.tag = ui.tag === t ? null : t;
+          renderNav();
+        },
+      },
+      [label, h("span", { class: "count" }, String(tagCount(t)))],
+    );
+  const names = allTags(shown);
+  if (ui.tag && ui.tag !== TAG_NONE && !names.includes(ui.tag)) names.push(ui.tag);
+  const tagRow = h("div", { class: "tag-filters", role: "group", "aria-label": "タグで絞る" }, [
+    tagButton(null, "すべて"),
+    ...names.filter((t) => tagCount(t) || ui.tag === t).map((t) => tagButton(t, t)),
+    tagCount(TAG_NONE) || ui.tag === TAG_NONE ? tagButton(TAG_NONE, "タグなし") : null,
   ]);
 
   // 行の右端にホバー（またはフォーカス）したときだけ出す操作
@@ -332,28 +432,12 @@ function renderNav() {
     return h("div", { class: "row" + (selected ? " selected" : ""), "data-id": f.id }, [btn, h("span", { class: "row-actions" }, actions)]);
   };
 
-  const body = h("div", { class: "nav-body" });
-  if (ui.filter === "active") {
-    body.append(h("div", { class: "nav-section" }, `作業中 ${active.length}`), ...active.map(item));
-    if (!active.length) body.append(h("div", { class: "nav-empty" }, "作業中の断片はありません"));
-  } else {
-    body.append(h("div", { class: "nav-section" }, `アーカイブ ${archived.length}`), ...archived.map(item));
-    if (!archived.length) body.append(h("div", { class: "nav-empty" }, "アーカイブはまだありません"));
+  const body = h("div", { class: "nav-body" }, list.map(item));
+  if (!list.length) {
+    const empty = ui.tag !== null ? "このタグの断片はありません" : ui.filter === "active" ? "作業中の断片はありません" : "アーカイブはまだありません";
+    body.append(h("div", { class: "nav-empty" }, empty));
   }
-  const foot = h(
-    "button",
-    {
-      class: "nav-filter",
-      type: "button",
-      "aria-pressed": String(ui.filter === "archived"),
-      onclick: () => {
-        ui.filter = ui.filter === "active" ? "archived" : "active";
-        renderNav();
-      },
-    },
-    ui.filter === "active" ? `アーカイブ ${archived.length}` : "← 作業中に戻る",
-  );
-  nav.replaceChildren(head, body, foot);
+  nav.replaceChildren(head, tabs, tagRow, body);
 }
 
 // ---- 描画：エディタ周り ---------------------------------------------------------
@@ -372,10 +456,94 @@ function renderBanner() {
   );
 }
 
+// ---- タグの編集 ---------------------------------------------------------------
+
+let tagInputOpen = false;
+
+function renderTagBar() {
+  const f = current();
+  const bar = $("#tagbar");
+  bar.hidden = !f;
+  if (!f) return;
+  const chips = f.tags.map((t) =>
+    h("span", { class: "tag tag-edit" }, [
+      t,
+      h("button", { type: "button", class: "tag-remove", title: `タグ「${t}」を外す`, "aria-label": `タグ「${t}」を外す`, onclick: () => setTags(f.tags.filter((x) => x !== t)) }, "×"),
+    ]),
+  );
+  const tail: HTMLElement[] = [];
+  if (tagInputOpen) {
+    const input = h("input", { id: "tag-input", type: "text", list: "tag-list", placeholder: "タグ（Enter で追加）", "aria-label": "タグを追加", autocomplete: "off" });
+    const options = h("datalist", { id: "tag-list" }, allTags().filter((t) => !f.tags.includes(t)).map((t) => h("option", { value: t })));
+    const commit = (close: boolean) => {
+      const add = input.value.split(/[,、]/).map((x) => x.trim()).filter(Boolean);
+      input.value = "";
+      if (close) tagInputOpen = false;
+      if (add.length) setTags([...f.tags, ...add]);
+      else if (close) renderTagBar();
+    };
+    input.addEventListener("keydown", (e) => {
+      if (e.isComposing) return;
+      if (e.key === "Enter" && !e.ctrlKey) {
+        e.preventDefault();
+        e.stopPropagation();
+        commit(false);
+      } else if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
+        tagInputOpen = false;
+        renderTagBar();
+        editor.focus();
+      } else if (e.key === "Backspace" && !input.value && f.tags.length) {
+        e.preventDefault();
+        setTags(f.tags.slice(0, -1));
+      }
+    });
+    input.addEventListener("blur", () => {
+      // 一覧の候補を選んだときなどに閉じないよう、少し待ってからフォーカスがなければ閉じる
+      setTimeout(() => {
+        if (tagInputOpen && document.activeElement !== $("#tag-input")) commit(true);
+      }, 0);
+    });
+    tail.push(input, options);
+  } else {
+    tail.push(
+      h(
+        "button",
+        {
+          type: "button",
+          class: "tag-add",
+          title: "タグを付ける",
+          onclick: () => {
+            tagInputOpen = true;
+            renderTagBar();
+            $<HTMLInputElement>("#tag-input").focus();
+          },
+        },
+        f.tags.length ? "＋" : "＋ タグ",
+      ),
+    );
+  }
+  bar.replaceChildren(...chips, ...tail);
+}
+
+async function setTags(tags: string[]) {
+  const f = current();
+  if (!f) return;
+  await flushSave();
+  const u = await guard(backend.setTags(f.id, tags));
+  if (!u) return;
+  upsert({ ...u, body: current()?.id === u.id ? (current()?.body ?? u.body) : u.body });
+  renderNav();
+  renderTagBar();
+  if (tagInputOpen) $<HTMLInputElement>("#tag-input")?.focus();
+}
+
 function render() {
   syncSuggest();
   renderHeader();
   renderNav();
+  renderTagBar();
   renderBanner();
   renderAttachments();
   $<HTMLButtonElement>("#copy-main").disabled = !current();
@@ -402,7 +570,7 @@ function renderAttachments() {
   box.hidden = !list.length;
   box.replaceChildren(
     ...list.map((a, i) => {
-      const label = a.name ?? `画像 ${i + 1}`;
+      const label = `画像 ${i + 1}`;
       const img = h("img", { alt: label, draggable: "false" });
       imageUrl(a.id).then((url) => url && (img.src = url));
       return h("div", { class: "att", "data-id": a.id }, [
@@ -433,9 +601,7 @@ async function attachFiles(files: File[]) {
       continue;
     }
     const data = bytesToBase64(new Uint8Array(await file.arrayBuffer()));
-    // 貼り付けた画像は「image.png」のような名前しか持たないので名前を残さない
-    const name = file.name && !/^image\.\w+$/.test(file.name) ? file.name : null;
-    const u = await guard(backend.addAttachment(f.id, name, data));
+    const u = await guard(backend.addAttachment(f.id, data));
     if (!u) break;
     upsert({ ...u, body: current()?.id === u.id ? (current()?.body ?? u.body) : u.body });
   }
@@ -517,7 +683,7 @@ function matches(q: string, ...texts: string[]) {
 function switchItems(): SwitchItem[] {
   const q = switcher.query;
   const byNew = (a: Fragment, b: Fragment) => b.updatedAt - a.updatedAt;
-  const fits = (f: Fragment) => !isEmpty(f) && matches(q, f.body);
+  const fits = (f: Fragment) => !isEmpty(f) && matches(q, f.body, ...f.tags.map((t) => `#${t}`));
   const items: SwitchItem[] = [];
   if (switcher.filter !== "archived") {
     items.push(...ui.fragments.filter((f) => f.status === "active" && fits(f)).sort(byNew).map((f) => ({ section: "作業中", fragment: f })));
@@ -710,33 +876,12 @@ function onDisplayClosed() {
   editor.refreshGhost();
 }
 
-// ---- データの書き出しと読み込み ---------------------------------------------------
+// ---- 保存先のフォルダー ---------------------------------------------------------
 
-async function exportData() {
+async function openFolder() {
   closeMenu();
   await flushSave();
-  const d = new Date();
-  const stamp = `${d.getFullYear()}${String(d.getMonth() + 1).padStart(2, "0")}${String(d.getDate()).padStart(2, "0")}`;
-  const path = await guard(backend.pickExportPath(`prompt-memo-${stamp}.json`));
-  if (!path) return;
-  const n = await guard(backend.exportData(path));
-  if (n !== undefined) toast(`断片 ${n} 件を書き出しました（添付した画像を含む）`);
-}
-
-async function importData() {
-  closeMenu();
-  await flushSave();
-  const path = await guard(backend.pickImportPath());
-  if (!path) return;
-  const sum = await guard(backend.importData(path));
-  if (!sum) return;
-  await loadFragments();
-  const parts = [
-    sum.fragmentsAdded && `断片 ${sum.fragmentsAdded} 件を追加`,
-    sum.fragmentsUpdated && `${sum.fragmentsUpdated} 件を更新`,
-    sum.attachmentsAdded && `画像 ${sum.attachmentsAdded} 枚を取り込み`,
-  ].filter(Boolean);
-  toast(parts.length ? `${parts.join("、")}しました` : "新しいデータはありませんでした");
+  await guard(backend.openFolder());
 }
 
 // ---- 折り返し ---------------------------------------------------------------
@@ -789,10 +934,8 @@ function onKey(e: KeyboardEvent) {
   } else if (e.key === "Escape") {
     if (editor.popupOpen()) return;
     if (ui.menuOpen) {
+      handled();
       closeMenu();
-    } else {
-      e.preventDefault();
-      flushSave().then(() => backend.hideWindow());
     }
   }
 }
@@ -802,10 +945,10 @@ function onKey(e: KeyboardEvent) {
 function shell() {
   document.body.innerHTML = `
   <div id="app">
-    <header id="header" data-tauri-drag-region>
+    <header id="header">
       <button id="list-toggle" class="icon-button" type="button" aria-label="断片の一覧（Ctrl+B）" title="断片の一覧（Ctrl+B）">☰</button>
-      <span class="app-name" data-tauri-drag-region>プロンプトメモ</span>
-      <div class="drag-spacer" data-tauri-drag-region></div>
+      <span class="app-name">プロンプトメモ</span>
+      <div class="spacer"></div>
       <button id="archive-button" class="icon-button" type="button"></button>
       <button id="wrap-button" class="icon-button" type="button" aria-label="折り返し（Alt+Z）" title="折り返し（Alt+Z）">
         <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h18M3 12h15a3 3 0 0 1 0 6h-4M16 16l-2 2 2 2M3 18h7"></path></svg>
@@ -813,8 +956,7 @@ function shell() {
       <div class="menu-wrap">
         <button id="menu-button" class="icon-button" type="button" aria-label="メニュー" title="メニュー" aria-haspopup="menu">⋯</button>
         <div id="app-menu" class="menu" role="menu" hidden>
-          <button class="menu-item" role="menuitem" id="export-data" type="button">データを書き出す…</button>
-          <button class="menu-item" role="menuitem" id="import-data" type="button">データを読み込む…</button>
+          <button class="menu-item" role="menuitem" id="open-folder" type="button">保存先のフォルダーを開く</button>
           <hr />
           <button class="menu-item" role="menuitem" id="open-display" type="button">表示設定…</button>
         </div>
@@ -824,6 +966,7 @@ function shell() {
       <nav id="nav" aria-label="断片の一覧"></nav>
       <section id="pane">
         <div id="banner" class="banner" hidden></div>
+        <div id="tagbar" class="tagbar" aria-label="タグ" hidden></div>
         <div id="attachments" class="attachments" aria-label="添付した画像" hidden></div>
         <div id="editor"></div>
         <div class="pane-float">
@@ -835,11 +978,11 @@ function shell() {
       <div class="switch-backdrop"></div>
       <div class="switch-panel" role="dialog" aria-label="断片を検索">
         <label class="switch-search">
-          <input id="switch-input" type="text" placeholder="断片を検索（アーカイブも含む）…" aria-label="断片を検索" autocomplete="off" />
+          <input id="switch-input" type="text" placeholder="断片を検索（アーカイブとタグも含む）…" aria-label="断片を検索" autocomplete="off" />
           <span id="switch-pills" class="pills"></span>
         </label>
         <div id="switch-list" class="switch-list" role="listbox"></div>
-        <div class="at-foot"><span>Enter 開く</span><span>Ctrl+Enter コピー</span><span>Ctrl+N 新規</span><span>Tab フィルタ</span></div>
+        <div class="at-foot"><span>Enter 開く</span><span>Ctrl+Enter コピー</span><span>Ctrl+N 新規</span><span>Tab フィルタ</span><span>#タグ でも探せる</span></div>
       </div>
     </div>
     <dialog id="display">
@@ -899,8 +1042,7 @@ function wire() {
     ui.menuOpen = !ui.menuOpen;
     renderMenu();
   };
-  $("#export-data").onclick = exportData;
-  $("#import-data").onclick = importData;
+  $("#open-folder").onclick = openFolder;
   $("#open-display").onclick = openDisplay;
   $("#copy-main").onclick = () => copyBody();
   document.addEventListener("mousedown", (e) => {
@@ -962,20 +1104,14 @@ function wire() {
   );
 }
 
-function onSummoned() {
-  if (switcher.open) closeSwitcher(false);
-  if (dialogOpen()) return;
-  render();
-  editor.focus();
-}
-
 async function main() {
   shell();
   backend = await createBackend();
   display = await loadDisplay();
   await Promise.all([loadSuggestSettings(), loadWrap()]);
   applyDisplay(display);
-  document.body.classList.toggle("in-browser", !inTauri);
+  document.body.classList.toggle("in-browser", !inVscode);
+  document.body.classList.toggle("in-vscode", inVscode);
   editor = createEditor($("#editor"), {
     onChange: scheduleSave,
     history: {
@@ -987,10 +1123,10 @@ async function main() {
     overlay: () => document.querySelector(".pane-float"),
   });
   wire();
-  backend.onSummoned(onSummoned);
+  backend.onChanged(() => {
+    flushSave().then(reloadFragments);
+  });
   await loadFragments();
-  const problem = await backend.hotkeyProblem().catch(() => null);
-  if (problem) toast(problem, "error");
 }
 
 main();

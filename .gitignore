@@ -1,6 +1,5 @@
-/target
 /dist
+/.vscode-test
 node_modules/
-/src-tauri/gen/schemas
 *.log
-node_modules
+*.vsix
