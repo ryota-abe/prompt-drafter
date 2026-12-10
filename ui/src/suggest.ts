@@ -1,4 +1,4 @@
-// 過去の入力（断片の本文、クリップボード履歴）からの補完（docs/history-completion.md）。
+// 過去の入力（断片の本文。アーカイブしたものも含む）からの補完（docs/history-completion.md）。
 //
 // - 予測（Tab）：スマホの予測入力のように、文節を単位にした候補を複数出す。直前の文節（最大 3 つ）が同じところに
 //   続いていたものを上にする。ブランチ名・ファイル・識別子などは、文字列が違っても種類が同じなら前の語として一致させる。
@@ -9,14 +9,12 @@
 // 英字の大文字・小文字は区別せずに探す（同じ大小で一致したものを上にする）。
 
 import { type AtomClass, PUNCT, URL_RE, endsWithSep, phrases, trimUrl, visibleLength } from "./phrase";
-import { TOKEN_RE } from "./tokens";
 
 export type SuggestKind = "word" | "phrase" | "url";
 
 export interface SourceMeta {
   /** 新しさ（ミリ秒） */
   time: number;
-  pinned: boolean;
 }
 
 /** 予測の候補 */
@@ -38,16 +36,13 @@ export interface SuggestItem {
   query: string;
   /** text の中で query と一致した位置（検索語が空なら -1） */
   match: number;
-  /** 出てくる断片・クリップボードの項目の数 */
+  /** 出てくる断片の数 */
   count: number;
   time: number;
-  pinned: boolean;
 }
 
 /** これより長い行は使わない */
 export const MAX_LINE = 500;
-/** これより長いクリップボードの項目は使わない */
-export const MAX_CLIP = 10_000;
 /** 予測の候補の数 */
 export const PREDICT_LIMIT = 5;
 /** 前の文節として見る数 */
@@ -68,17 +63,13 @@ export function longEnough(word: string): boolean {
 
 // ---- 取り出し -----------------------------------------------------------------
 
-function stripTokens(text: string): string {
-  return text.replace(new RegExp(TOKEN_RE.source, "g"), (m) => " ".repeat(m.length));
-}
-
 export function extractUrls(text: string): string[] {
-  return [...stripTokens(text).matchAll(URL_RE)].map((m) => trimUrl(m[0])).filter((u) => u.length > "https://".length);
+  return [...text.matchAll(URL_RE)].map((m) => trimUrl(m[0])).filter((u) => u.length > "https://".length);
 }
 
 /** 英数字の単語・識別子・パス（3 文字以上、英字を含むもの） */
 export function extractWords(text: string): string[] {
-  const plain = stripTokens(text).replace(URL_RE, (m) => " ".repeat(m.length));
+  const plain = text.replace(URL_RE, (m) => " ".repeat(m.length));
   const out: string[] = [];
   for (const m of plain.matchAll(/@?[\w$][\w$.\-/:#~+@]*/g)) {
     const w = m[0].replace(/[.\-:#~+@/]+$/, "");
@@ -105,8 +96,6 @@ interface PInfo {
 interface Line {
   text: string;
   lower: string;
-  /** 参照トークンの範囲（ない行は空） */
-  tokens: [number, number][];
   /** 文節（索引を作るときに分ける） */
   ph?: PInfo[];
   /** すぐ前・すぐ後ろの行（間に空行や使わない行がなければ。lines の中の位置） */
@@ -179,9 +168,7 @@ function analysis(src: Source): Analysis {
 }
 
 function makeLine(text: string): Line {
-  const tokens: [number, number][] = [];
-  if (text.includes("@[")) for (const m of text.matchAll(new RegExp(TOKEN_RE.source, "g"))) tokens.push([m.index!, m.index! + m[0].length]);
-  return { text, lower: asciiLower(text), tokens };
+  return { text, lower: asciiLower(text) };
 }
 
 function buildSource(text: string, meta: SourceMeta): Source {
@@ -273,7 +260,6 @@ interface Agg {
   /** 出てくる回数（同じ出所の中で何度も出るもの） */
   occ: number;
   time: number;
-  pinned: boolean;
 }
 
 /** 長めの候補の重み */
@@ -321,7 +307,7 @@ export class SuggestIndex {
   private allSources(extra?: string): Source[] {
     const out = [...this.sources.values()];
     if (extra?.trim()) {
-      if (this.extraCache?.text !== extra) this.extraCache = buildSource(extra, { time: Date.now(), pinned: false });
+      if (this.extraCache?.text !== extra) this.extraCache = buildSource(extra, { time: Date.now() });
       out.push(this.extraCache);
     }
     return out;
@@ -408,11 +394,10 @@ export class SuggestIndex {
           const p = line.ph![pi];
           if (!line.lower.startsWith(pl, p.start)) continue;
           const end = p.start + partial.length;
-          if (insideToken(line, end)) continue;
           keep({ li, end, ctx: contextScore(ctx, src, li, pi), q: 1, exact: line.text.startsWith(partial, p.start), prefix: "" });
         }
         // 種類で一致（打ち終えた識別子・ブランチ名などの後ろ）
-        const atomDone = last.atom && (last.atomTo < lineBefore.length || /^@\[/.test(partial));
+        const atomDone = last.atom && last.atomTo < lineBefore.length;
         if (last.atom && atomDone) {
           const tail = asciiLower(lineBefore.slice(last.atomTo).trimStart());
           for (const [li, pi] of an.byClass.get(last.atom) ?? []) {
@@ -446,16 +431,15 @@ export class SuggestIndex {
       for (const m of ms) {
         const line = src.lines[m.li];
         if (this.excludes.has(line.text.trim())) continue;
-        const w = m.q * 4 ** m.ctx * (src.meta.pinned ? 1.5 : 1);
+        const w = m.q * 4 ** m.ctx;
         candidates(line, m.end).forEach((text, long) => {
           if (!text || this.hasExcluded(partial + text)) return;
           const key = m.prefix + "\0" + text;
           let a = agg.get(key);
-          if (!a) agg.set(key, (a = { text, prefix: m.prefix, bySrc: new Map(), exact: false, long, occ: 0, time: 0, pinned: false }));
+          if (!a) agg.set(key, (a = { text, prefix: m.prefix, bySrc: new Map(), exact: false, long, occ: 0, time: 0 }));
           a.bySrc.set(src, Math.max(a.bySrc.get(src) ?? 0, w));
           a.occ++;
           a.exact ||= m.exact;
-          a.pinned ||= src.meta.pinned;
           a.time = Math.max(a.time, src.meta.time);
         });
       }
@@ -465,7 +449,7 @@ export class SuggestIndex {
       .map((a) => ({ a, score: [...a.bySrc.values()].reduce((x, y) => x + y, 0) * LONG_WEIGHT[a.long] }))
       .sort(
         (x, y) =>
-          y.score - x.score || +y.a.exact - +x.a.exact || +y.a.pinned - +x.a.pinned || y.a.bySrc.size - x.a.bySrc.size || y.a.occ - x.a.occ || y.a.time - x.a.time,
+          y.score - x.score || +y.a.exact - +x.a.exact || y.a.bySrc.size - x.a.bySrc.size || y.a.occ - x.a.occ || y.a.time - x.a.time,
       );
     return ranked.slice(0, limit).map(({ a }) => ({ text: a.text, wordFrom, prefix: a.prefix, afterBreak: atBoundary }));
   }
@@ -487,7 +471,6 @@ export class SuggestIndex {
         if (it) {
           it.count++;
           it.time = Math.max(it.time, src.meta.time);
-          it.pinned ||= src.meta.pinned;
           continue;
         }
         // 打ったものと同じ（確定しても変わらない）ものは出さない
@@ -499,7 +482,7 @@ export class SuggestIndex {
           for (; qi < lowers.length; qi++) if ((match = lt.indexOf(lowers[qi])) >= 0) break;
           if (match < 0) continue;
         }
-        agg.set(key, { kind: k, text, query: queries[qi], match, count: 1, time: src.meta.time, pinned: src.meta.pinned });
+        agg.set(key, { kind: k, text, query: queries[qi], match, count: 1, time: src.meta.time });
       }
     }
     const items = [...agg.values()].filter((it) => !this.isExcludedItem(it));
@@ -509,9 +492,9 @@ export class SuggestIndex {
         const pa = +(a.match === 0);
         const pb = +(b.match === 0);
         if (pa !== pb) return pb - pa;
-        return +b.pinned - +a.pinned || b.count - a.count || b.time - a.time || a.text.length - b.text.length;
+        return b.count - a.count || b.time - a.time || a.text.length - b.text.length;
       }
-      return b.time - a.time || +b.pinned - +a.pinned || b.count - a.count;
+      return b.time - a.time || b.count - a.count;
     });
     if (kind) return items.slice(0, limit);
     const per = Math.max(3, Math.floor(limit / KIND_ORDER.length));
@@ -522,10 +505,6 @@ export class SuggestIndex {
     if (this.excludes.has(it.text)) return true;
     return it.kind === "phrase" && this.hasExcluded(it.text);
   }
-}
-
-function insideToken(line: Line, pos: number): boolean {
-  return line.tokens.some(([a, b]) => a < pos && pos < b);
 }
 
 /**
@@ -597,12 +576,7 @@ export function nextWordLength(word: string, rest: string): number {
 /** 一覧の候補を確定したときに、検索語と置き換える文字列 */
 export function insertText(it: SuggestItem): string {
   if (it.kind !== "phrase" || it.match <= 0) return it.text;
-  // 参照トークンの途中からは入れない
-  let from = it.match;
-  for (const m of it.text.matchAll(new RegExp(TOKEN_RE.source, "g"))) {
-    if (m.index! < from && from < m.index! + m[0].length) from = m.index!;
-  }
-  return it.text.slice(from);
+  return it.text.slice(it.match);
 }
 
 /** 一覧を開いたときの検索語の先頭（直前の空白・句読点の後ろ） */

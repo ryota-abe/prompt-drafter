@@ -51,27 +51,12 @@ export function icon(paths: string[], size = 16): SVGSVGElement {
   return svg;
 }
 
-export const pinSvg = (size = 16) => icon(["M12 17v5M5 17h14l-2-4V5H7v8z"], size);
 /** 箱にしまう */
 export const archiveSvg = (size = 16) => icon(["M3 4h18v4H3z", "M5 8v11a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V8", "M10 12h4"], size);
 /** 箱から取り出す */
 export const unarchiveSvg = (size = 16) => icon(["M3 4h18v4H3z", "M5 8v11a1 1 0 0 0 1 1h3M19 8v11a1 1 0 0 1-1 1h-3", "M9 15l3-3 3 3M12 12v9"], size);
-
-/** 文字単位（コードポイント）の範囲に <mark> を付ける */
-export function highlight(text: string, ranges: [number, number][]): (Node | string)[] {
-  if (!ranges.length) return [text];
-  const chars = Array.from(text);
-  const out: (Node | string)[] = [];
-  let pos = 0;
-  for (const [a, b] of [...ranges].sort((x, y) => x[0] - y[0])) {
-    if (a < pos) continue;
-    if (a > pos) out.push(chars.slice(pos, a).join(""));
-    out.push(h("mark", {}, chars.slice(a, b).join("")));
-    pos = b;
-  }
-  if (pos < chars.length) out.push(chars.slice(pos).join(""));
-  return out;
-}
+/** 2 枚重ねた紙（コピー） */
+export const copySvg = (size = 16) => icon(["M9 9h11v11H9z", "M5 15H4V4h11v1"], size);
 
 const pad = (n: number) => String(n).padStart(2, "0");
 

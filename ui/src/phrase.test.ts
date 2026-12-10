@@ -11,16 +11,15 @@ describe("phrases", () => {
     expect(show("変更点を箇条書きでまとめてください")).toBe("変更点を|箇条書きで|まとめてください");
   });
 
-  it("英数字の並び・URL・参照トークンは丸ごと 1 語", () => {
+  it("英数字の並び・URL は丸ごと 1 語", () => {
     expect(show("src/main.tsの初期化処理を別の関数に切り出したい")).toBe("src/main.tsの|初期化処理を|別の|関数に|切り出したい");
     expect(show("fix the flaky test in e2e/run.mjs")).toBe("fix |the |flaky |test |in |e2e/run.mjs");
     expect(show("見て https://example.com/a/b の件")).toBe("見て |https://example.com/a/b の|件");
     expect(show("refreshToken を修正して main ブランチに")).toBe("refreshToken を|修正して |main |ブランチに");
-    expect(show("@[main](b://web/main)にマージして")).toBe("@[main](b://web/main)に|マージして");
   });
 
   it("先頭の語の種類", () => {
-    const ps = phrases("@[a.ts](f://web/src/a.ts)の refreshToken を feature/login に");
+    const ps = phrases("src/a.tsの refreshToken を feature/login に");
     expect(ps.map((p) => p.atom)).toEqual(["file", "ident", "branch"]);
   });
 });

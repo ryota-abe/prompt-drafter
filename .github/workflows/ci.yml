@@ -61,25 +61,24 @@ jobs:
       - name: ポータブル版の ZIP を作る
         shell: pwsh
         run: |
-          $dir = "portable/prompt-drafter"
+          $dir = "portable/prompt-memo"
           New-Item -ItemType Directory -Force -Path $dir | Out-Null
-          Copy-Item target/release/prompt-drafter.exe $dir/
+          Copy-Item target/release/prompt-memo.exe $dir/
           Copy-Item src-tauri/portable.txt $dir/
-          Compress-Archive -Path $dir -DestinationPath portable/prompt-drafter-portable-${{ steps.version.outputs.version }}.zip
+          Compress-Archive -Path $dir -DestinationPath portable/prompt-memo-portable-${{ steps.version.outputs.version }}.zip
       - uses: actions/upload-artifact@v4
         with:
-          name: prompt-drafter-portable-${{ steps.version.outputs.version }}
-          path: portable/prompt-drafter-portable-${{ steps.version.outputs.version }}.zip
+          name: prompt-memo-portable-${{ steps.version.outputs.version }}
+          path: portable/prompt-memo-portable-${{ steps.version.outputs.version }}.zip
       - uses: actions/upload-artifact@v4
         with:
-          name: prompt-drafter-windows-${{ steps.version.outputs.version }}
+          name: prompt-memo-windows-${{ steps.version.outputs.version }}
           path: |
             target/release/bundle/nsis/*.exe
             target/release/bundle/msi/*.msi
       # main への push のときだけ、ビルドしたものを GitHub Releases に置く。
       # Actions の成果物はダウンロードに GitHub へのログインが要るが、公開リポジトリのリリースは誰でも取れる。
-      # 動いているアプリは最新のリリースから自分を更新する（docs/update.md）。ファイル名の末尾
-      # （_x64-setup.exe、.msi、prompt-drafter-portable-*.zip）と ZIP の中の prompt-drafter.exe で見分けるので変えない。
+      # アプリに自動更新はない。新しい版はここから手で入れ替える。
       - name: リリースに置く
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         shell: pwsh
@@ -88,7 +87,7 @@ jobs:
           VERSION: ${{ steps.version.outputs.version }}
         run: |
           $tag = "v$env:VERSION"
-          $files = @("portable/prompt-drafter-portable-$env:VERSION.zip")
+          $files = @("portable/prompt-memo-portable-$env:VERSION.zip")
           $files += (Get-ChildItem target/release/bundle/nsis/*.exe, target/release/bundle/msi/*.msi).FullName
           gh release view $tag *> $null
           if ($LASTEXITCODE -eq 0) {

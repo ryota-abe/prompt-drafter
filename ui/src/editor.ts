@@ -1,26 +1,11 @@
-// CodeMirror 6 のエディタ。参照トークンをチップで表示し、`@` で参照を、`/` でスキルを補完する。
-// 過去の入力（断片、クリップボード履歴）からは、文節単位の予測（ゴーストテキストと候補の一覧、↑↓・Enter・Tab）と
-// 一覧（Ctrl+Space）で補完する。
-// 3 つの一覧は同時には出さず（`@`・`/` を優先）、見た目とキー操作（↑↓ で選ぶ、Tab・Enter で確定、←→ で種類、Esc で閉じる）をそろえる。
+// CodeMirror 6 のエディタ。過去の入力（断片の本文）から、文節単位の予測（ゴーストテキストと候補の一覧、↑↓・Enter・Tab）と
+// 一覧（Ctrl+Space）で補完する。2 つの一覧は同時には出さず、見た目とキー操作（↑↓ で選ぶ、Tab・Enter で確定、Esc で閉じる）をそろえる。
 
 import { Compartment, EditorSelection, EditorState, Prec, StateEffect, StateField, type Text, type Transaction } from "@codemirror/state";
-import {
-  Decoration,
-  type DecorationSet,
-  EditorView,
-  MatchDecorator,
-  ViewPlugin,
-  type ViewUpdate,
-  WidgetType,
-  keymap,
-  placeholder,
-} from "@codemirror/view";
+import { Decoration, type DecorationSet, EditorView, ViewPlugin, type ViewUpdate, WidgetType, keymap, placeholder } from "@codemirror/view";
 import { defaultKeymap, history, historyKeymap } from "@codemirror/commands";
-import type { Backend, Candidate, Kind } from "./api";
-import { KIND_NAMES, type RefToken, TOKEN_RE, decodeTokenText, renderLabels } from "./tokens";
 import { type Ghost, KIND_ORDER as HIST_KIND_ORDER, PREDICT_LIMIT, type SuggestIndex, type SuggestItem, type SuggestKind, insertText, isQueryChar, listQueryFrom, nextWordLength } from "./suggest";
-import { h, highlight, pinSvg, revealWithMargin, timeEl } from "./dom";
-import { type GraphRow, graphSvg, layoutGraph } from "./graph";
+import { h, revealWithMargin } from "./dom";
 
 // ---- タイトル行 ---------------------------------------------------------------
 
@@ -66,7 +51,7 @@ function cursorMargin(view: EditorView): number {
 const OVERLAY_GAP = 6;
 
 /**
- * エディタの下端に浮いている要素（送信ボタン）にカーソルの行が隠れないよう、下側の余白を広げる。
+ * エディタの下端に浮いている要素（コピーのボタン）にカーソルの行が隠れないよう、下側の余白を広げる。
  * 上下の余白（cursorMargin）で足りないぶんだけを足すので、ボタンが低ければ何もしない。
  */
 function overlayMargin(overlay: () => Element | null) {
@@ -84,103 +69,13 @@ function overlayMargin(overlay: () => Element | null) {
   });
 }
 
-// ---- チップ -----------------------------------------------------------------
-
-class ChipWidget extends WidgetType {
-  constructor(readonly tok: RefToken) {
-    super();
-  }
-  eq(other: ChipWidget) {
-    return (
-      other.tok.kind === this.tok.kind &&
-      other.tok.label === this.tok.label &&
-      other.tok.value === this.tok.value &&
-      other.tok.repo === this.tok.repo
-    );
-  }
-  toDOM() {
-    const t = this.tok;
-    const where = t.repo ? `${t.repo}: ${t.value}` : t.value;
-    return h("span", { class: `chip chip-${t.kind}`, title: `${KIND_NAMES[t.kind]} · ${where}` }, t.label);
-  }
-  ignoreEvent() {
-    return false;
-  }
-}
-
-const chipMatcher = new MatchDecorator({
-  regexp: new RegExp(TOKEN_RE.source, "g"),
-  decoration: (m) => {
-    const tok = decodeTokenText(m[0]);
-    return tok ? Decoration.replace({ widget: new ChipWidget(tok) }) : null;
-  },
-});
-
-const chips = ViewPlugin.fromClass(
-  class {
-    decorations: DecorationSet;
-    constructor(view: EditorView) {
-      this.decorations = chipMatcher.createDeco(view);
-    }
-    update(u: ViewUpdate) {
-      this.decorations = chipMatcher.updateDeco(u, this.decorations);
-    }
-  },
-  {
-    decorations: (v) => v.decorations,
-    provide: (p) => EditorView.atomicRanges.of((view) => view.plugin(p)?.decorations ?? Decoration.none),
-  },
-);
-
-// ---- `@` と `/` の検出 -----------------------------------------------------
-
-const LETTER_KIND: Record<string, Kind> = { b: "branch", c: "commit", f: "file", s: "skill", n: "fragment" };
-const KIND_ORDER: (string | null)[] = [null, "b", "c", "f", "s", "n"];
-const TAB_LABELS: Record<string, string> = { "": "すべて", b: "b ブランチ", c: "c コミット", f: "f ファイル", s: "s スキル", n: "n 断片" };
-
-export interface AtQuery {
-  from: number;
-  to: number;
-  letter: string | null;
-  query: string;
-  /** 行頭か空白の直後の `/` で始めたスキルの補完 */
-  slash?: boolean;
-}
-
-/** カーソル直前の `@` 補完の問い合わせを取り出す。`@c リトライ` のように種類を指定すると空白も含められる */
-export function findAtQuery(lineBefore: string, lineFrom: number): AtQuery | null {
-  const withKind = /(^|[^\w@])@([bcfsn])(?: ([^@\n]{0,60}))?$/.exec(lineBefore);
-  if (withKind && !/ {2}$/.test(withKind[3] ?? "")) {
-    const from = lineFrom + withKind.index + withKind[1].length;
-    return { from, to: lineFrom + lineBefore.length, letter: withKind[2], query: withKind[3] ?? "" };
-  }
-  const plain = /(^|[^\w@])@([^\s@[\]()]{0,60})$/.exec(lineBefore);
-  if (plain) {
-    const from = lineFrom + plain.index + plain[1].length;
-    return { from, to: lineFrom + lineBefore.length, letter: null, query: plain[2] };
-  }
-  // `src/lib` や `https://` のように語の途中の `/` では出さない
-  const slash = /(^|\s)\/([^\s/@[\]()]{0,60})$/.exec(lineBefore);
-  if (slash) {
-    const from = lineFrom + slash.index + slash[1].length;
-    return { from, to: lineFrom + lineBefore.length, letter: "s", query: slash[2], slash: true };
-  }
-  return null;
-}
-
 export interface EditorOptions {
-  backend: Backend;
-  workspaceId: () => string | null;
   onChange: (doc: string) => void;
-  /** Shift+Enter：挿入と同時に断片としても保存する */
-  onSaveAsFragment: (body: string) => void;
-  /** 取得中のリポジトリがあるか（候補が空のときの表示用） */
-  syncing: () => boolean;
   /** 過去の入力からの補完 */
   history?: HistoryOptions;
   /** 長い行を折り返すか（既定は折り返す） */
   wrap?: boolean;
-  /** エディタの下端に重ねて浮かせている要素（送信ボタン）。カーソルの行がその下に隠れないようにスクロールする */
+  /** エディタの下端に重ねて浮かせている要素（コピーのボタン）。カーソルの行がその下に隠れないようにスクロールする */
   overlay?: () => Element | null;
 }
 
@@ -192,241 +87,10 @@ export interface HistoryOptions {
   onExclude: (text: string) => void;
 }
 
-/**
- * `@` と `/` の候補の一覧。見た目とキー操作は Ctrl+Space の一覧にそろえる
- * （↑↓ で選び Tab・Enter で確定、←→ で種類を切り替え、Esc で閉じる。Shift+Enter で断片にも保存）。
- */
-class AtPopup {
-  active: AtQuery | null = null;
-  items: Candidate[] = [];
-  selected = 0;
-  dismissedAt: number | null = null;
-  /** Ctrl+Space で開いた `/` の位置（スキルが見つからなくても「候補がありません」と出す） */
-  forcedAt: number | null = null;
-  seq = 0;
-  timer: number | undefined;
-  dom: HTMLElement;
-  loading = false;
-
-  constructor(
-    readonly view: EditorView,
-    readonly opts: EditorOptions,
-  ) {
-    this.dom = h("div", { class: "at-popup ref-popup", role: "listbox", "aria-label": "参照とスキル", hidden: true });
-    this.dom.addEventListener("mousedown", (e) => e.preventDefault());
-    document.body.appendChild(this.dom);
-  }
-
-  /** 見えているときだけキー操作を奪う（`/` の候補がなく隠しているときは素通しにする） */
-  get open() {
-    return this.active !== null && !this.dom.hidden;
-  }
-
-  update(u: ViewUpdate) {
-    if (!u.docChanged && !u.selectionSet && !u.focusChanged) return;
-    const raw = this.compute(u.state);
-    if (!raw) this.dismissedAt = this.forcedAt = null;
-    const q = raw && raw.from !== this.dismissedAt && u.view.hasFocus ? raw : null;
-    if (!q) {
-      this.close();
-      return;
-    }
-    const prev = this.active;
-    this.active = q;
-    if (!prev || prev.letter !== q.letter || prev.query !== q.query || prev.from !== q.from || prev.slash !== q.slash) this.fetch();
-    else this.position();
-  }
-
-  /** Ctrl+Space：カーソルが `@`・`/` の補完の中にあれば（Esc で閉じたあとでも）開き直す */
-  trigger(): boolean {
-    const q = this.compute(this.view.state);
-    if (!q) return false;
-    this.dismissedAt = null;
-    this.forcedAt = q.from;
-    this.active = q;
-    this.fetch();
-    return true;
-  }
-
-  compute(state: EditorState): AtQuery | null {
-    const sel = state.selection.main;
-    if (!sel.empty) return null;
-    const line = state.doc.lineAt(sel.head);
-    return findAtQuery(line.text.slice(0, sel.head - line.from), line.from);
-  }
-
-  fetch() {
-    const q = this.active!;
-    const ws = this.opts.workspaceId();
-    const my = ++this.seq;
-    this.loading = true;
-    clearTimeout(this.timer);
-    this.timer = window.setTimeout(async () => {
-      if (!ws) return;
-      try {
-        const items = await this.opts.backend.complete(ws, q.letter ? LETTER_KIND[q.letter] : null, q.query);
-        if (my !== this.seq || !this.active) return;
-        this.items = items;
-        this.selected = 0;
-        this.loading = false;
-        this.render();
-      } catch (e) {
-        console.error(e);
-      }
-    }, 40);
-    if (!this.items.length) this.render();
-  }
-
-  close() {
-    this.active = null;
-    this.items = [];
-    this.seq++;
-    this.dom.hidden = true;
-  }
-
-  dismiss() {
-    if (this.active) this.dismissedAt = this.active.from;
-    this.forcedAt = null;
-    this.close();
-  }
-
-  move(d: number) {
-    if (!this.items.length) return;
-    this.selected = (this.selected + d + this.items.length) % this.items.length;
-    this.render();
-    revealWithMargin(this.dom.querySelector(".at-item.selected"));
-  }
-
-  setKind(letter: string | null) {
-    const q = this.active;
-    if (!q) return;
-    const text = letter ? `@${letter} ${q.query}` : `@${q.query.replace(/\s+/g, "")}`;
-    this.view.dispatch({
-      changes: { from: q.from, to: q.to, insert: text },
-      selection: { anchor: q.from + text.length },
-    });
-  }
-
-  cycleKind(d: number) {
-    const q = this.active;
-    if (!q) return;
-    const i = KIND_ORDER.indexOf(q.letter);
-    this.setKind(KIND_ORDER[(i + d + KIND_ORDER.length) % KIND_ORDER.length]);
-  }
-
-  accept(alsoSave: boolean) {
-    const q = this.active;
-    const item = this.items[this.selected];
-    if (!q || !item) return;
-    let text = item.insert;
-    const next = this.view.state.doc.sliceString(q.to, q.to + 1);
-    if (item.kind !== "fragment" && next !== " " && next !== "\n") text += " ";
-    this.view.dispatch({
-      changes: { from: q.from, to: q.to, insert: text },
-      selection: { anchor: q.from + text.length },
-      userEvent: "input.complete",
-    });
-    this.close();
-    const ws = this.opts.workspaceId();
-    if (item.fragmentId) this.opts.backend.touchFragment(item.fragmentId);
-    else if (ws) this.opts.backend.touchRef(ws, item.insert);
-    if (alsoSave && item.kind !== "fragment") this.opts.onSaveAsFragment(item.insert);
-  }
-
-  render() {
-    const q = this.active;
-    if (!q) return;
-    // `/` はパスや区切りとしてもよく打つので、スキルが見つからないときは何も出さない（Ctrl+Space で開いたときは出す）
-    if (q.slash && !this.items.length && this.forcedAt !== q.from) {
-      this.dom.hidden = true;
-      return;
-    }
-    const tabs = h(
-      "div",
-      { class: "at-tabs" },
-      KIND_ORDER.map((l) =>
-        h(
-          "button",
-          {
-            class: "at-tab" + (l === q.letter ? " on" : ""),
-            type: "button",
-            tabindex: "-1",
-            onclick: () => this.setKind(l),
-          },
-          TAB_LABELS[l ?? ""],
-        ),
-      ),
-    );
-    const list = h("div", { class: "at-list" });
-    const graph = graphRows(this.items);
-    let section = "";
-    this.items.forEach((it, i) => {
-      if (it.section !== section) {
-        section = it.section;
-        list.append(h("div", { class: "at-section" }, section));
-      }
-      list.append(this.renderItem(it, i, graph[i]));
-    });
-    if (!this.items.length) {
-      const msg = this.loading ? "検索中…" : this.opts.syncing() ? "リポジトリを取得中です。しばらくお待ちください" : "候補がありません";
-      list.append(h("div", { class: "at-empty" }, msg));
-    }
-    this.dom.classList.toggle("all-kinds", q.letter === null);
-    this.dom.replaceChildren(tabs, list, suggestFoot("Enter 確定", ["←→ 種類", "Shift+Enter 断片にも保存"]));
-    this.dom.hidden = false;
-    this.position();
-  }
-
-  renderItem(it: Candidate, i: number, graph?: GraphRow) {
-    const mono = it.kind !== "fragment" || (it.pinned && it.detail !== null && it.section.includes("ピン留め"));
-    const children: (Node | string)[] = [];
-    if (graph) children.push(graphSvg(graph));
-    if (it.pinned) children.push(h("span", { class: "pin-icon", "aria-hidden": "true" }, pinSvg(12)));
-    children.push(h("span", { class: "at-label" + (mono ? " mono" : "") }, highlight(it.label, it.labelHighlights)));
-    for (const r of it.commit?.refs ?? []) {
-      const tag = r.startsWith("tag: ");
-      children.push(h("span", { class: "ref-badge mono" + (tag ? " tag" : "") }, tag ? r.slice(5) : r));
-    }
-    if (it.detail) children.push(h("span", { class: "at-detail" }, highlight(it.detail, it.detailHighlights)));
-    else children.push(h("span", { class: "at-detail" }));
-    if (it.time) children.push(timeEl(it.time * 1000, { class: "at-time" }));
-    // ツリー表示では見出しにリポジトリ名が出る
-    if (it.repo && !graph) children.push(h("span", { class: "repo-pill mono" }, it.repo));
-    const row = h(
-      "div",
-      {
-        class: "at-item" + (i === this.selected ? " selected" : "") + ` k-${it.kind}` + (graph ? " graph-row" : ""),
-        role: "option",
-        "aria-selected": String(i === this.selected),
-        onmousemove: () => {
-          if (this.selected !== i) {
-            this.selected = i;
-            this.render();
-          }
-        },
-        onclick: (e: MouseEvent) => {
-          this.selected = i;
-          this.accept(e.shiftKey);
-        },
-      },
-      children,
-    );
-    return row;
-  }
-
-  position() {
-    if (this.active) placeSuggest(this.view, this.dom, this.active.from, this.view.state.selection.main.head);
-  }
-
-  destroy() {
-    this.dom.remove();
-  }
-}
-
 // ---- 過去の入力からの補完 -------------------------------------------------------
 
 /**
- * `@`・`/` の一覧、予測の候補の一覧、Ctrl+Space の一覧を同じように置く。
+ * 予測の候補の一覧と Ctrl+Space の一覧を同じように置く。
  * 左端は打ちかけの語の先頭（anchor）にそろえ、カーソルの行の下（入らなければ上の広い方）に置く。
  * どちらにも収まらなければ、置いた側の高さに縮める（一覧の中をスクロールする）。
  */
@@ -454,7 +118,7 @@ function placeSuggest(view: EditorView, dom: HTMLElement, anchor: number, cursor
   });
 }
 
-/** 一覧の下に出すキーの案内。3 つの一覧で並びをそろえる */
+/** 一覧の下に出すキーの案内。2 つの一覧で並びをそろえる */
 function suggestFoot(enter: string, extra: string[] = []) {
   return h("div", { class: "at-foot" }, ["Tab 確定", enter, ...extra, "Esc 閉じる"].map((t) => h("span", {}, t)));
 }
@@ -481,7 +145,7 @@ class GhostWidget extends WidgetType {
     return other.text === this.text;
   }
   toDOM() {
-    return h("span", { class: "cm-ghost", "aria-hidden": "true" }, renderLabels(this.text));
+    return h("span", { class: "cm-ghost", "aria-hidden": "true" }, this.text);
   }
 }
 
@@ -540,7 +204,7 @@ class PredictList {
           "data-i": String(i),
           title: c.prefix + typed + c.text,
         },
-        [h("span", { class: "at-label" }, [h("span", { class: "pl-typed" }, renderLabels(c.prefix + shownTyped)), renderLabels(c.text.trimEnd())])],
+        [h("span", { class: "at-label" }, [h("span", { class: "pl-typed" }, c.prefix + shownTyped), c.text.trimEnd()])],
       ),
     );
     this.dom.replaceChildren(h("div", { class: "at-list" }, items), suggestFoot(g.armed ? "Enter 確定" : "↑↓ で選んで Enter"));
@@ -570,8 +234,6 @@ class HistoryPopup {
   constructor(
     readonly view: EditorView,
     readonly history: HistoryOptions,
-    /** `@`・`/` の補完の最中か（そちらを優先して、この一覧は閉じる） */
-    readonly refActive: () => boolean,
   ) {
     this.dom = h("div", { class: "at-popup suggest-popup hist-popup", role: "listbox", "aria-label": "過去の入力", hidden: true });
     this.dom.addEventListener("mousedown", (e) => e.preventDefault());
@@ -596,7 +258,7 @@ class HistoryPopup {
     if (!this.active) return;
     if (u.docChanged) this.active.from = u.changes.mapPos(this.active.from, -1);
     if (!u.docChanged && !u.selectionSet && !u.focusChanged) return;
-    if (!u.view.hasFocus || this.refActive()) return this.close();
+    if (!u.view.hasFocus) return this.close();
     const sel = u.state.selection.main;
     const line = u.state.doc.lineAt(sel.head);
     if (!sel.empty || sel.head < this.active.from || this.active.from < line.from) return this.close();
@@ -689,18 +351,13 @@ class HistoryPopup {
     const text = insertText(it);
     const at = it.match - (it.text.length - text.length);
     const label: (Node | string)[] = [];
-    const shown = renderLabels(text);
-    if (shown !== text) {
-      // 参照トークンを含む行はラベルに置き換えて出すので、位置がずれる強調はしない
-      label.push(shown);
-    } else if (it.query && it.match >= 0) {
+    if (it.query && it.match >= 0) {
       const end = at + it.query.length;
       label.push(text.slice(0, at), h("span", { class: "pl-typed" }, text.slice(at, end)), text.slice(end));
     } else {
       label.push(text);
     }
     const children: (Node | string)[] = [];
-    if (it.pinned) children.push(h("span", { class: "pin-icon", "aria-hidden": "true" }, pinSvg(12)));
     children.push(h("span", { class: "at-label" + (it.kind === "phrase" ? "" : " mono") }, label));
     children.push(h("span", { class: "at-detail" }, it.count > 1 ? `${it.count} 回` : ""));
     return h(
@@ -730,33 +387,11 @@ class HistoryPopup {
   }
 }
 
-/** 同じ見出しで続くコミットの候補ごとに、ツリーのレーンを割り当てる */
-function graphRows(items: Candidate[]): (GraphRow | undefined)[] {
-  const out: (GraphRow | undefined)[] = new Array(items.length);
-  let start = 0;
-  while (start < items.length) {
-    if (!items[start].commit) {
-      start++;
-      continue;
-    }
-    let end = start;
-    while (end < items.length && items[end].commit && items[end].section === items[start].section) end++;
-    const rows = layoutGraph(items.slice(start, end).map((it) => it.commit!));
-    // SHA の位置がそろうよう、図の幅は見出しの中でいちばん広い行に合わせる
-    const width = Math.max(...rows.map((r) => r.width));
-    rows.forEach((r, k) => (out[start + k] = { ...r, width }));
-    start = end;
-  }
-  return out;
-}
-
 export interface DraftEditor {
   view: EditorView;
   setDoc(text: string): void;
   getDoc(): string;
   getSelection(): string;
-  /** カーソル（head）と選択範囲の始まり（anchor）を置く */
-  setSelection(anchor: number, head?: number): void;
   focus(): void;
   popupOpen(): boolean;
   closePopup(): void;
@@ -767,12 +402,6 @@ export interface DraftEditor {
 }
 
 export function createEditor(parent: HTMLElement, opts: EditorOptions): DraftEditor {
-  let popupRef: AtPopup | null = null;
-  const at = ViewPlugin.define((view) => {
-    popupRef = new AtPopup(view, opts);
-    return popupRef;
-  });
-
   // ---- 過去の入力からの補完 ----
   let histRef: HistoryPopup | null = null;
   let ghostRef: { ghost: ShownGhost | null; list: PredictList; dismiss(): void } | null = null;
@@ -781,7 +410,7 @@ export function createEditor(parent: HTMLElement, opts: EditorOptions): DraftEdi
   const ghostShown = () => !!ghostRef?.ghost;
   const hist = opts.history;
   const histPopup = ViewPlugin.define((view) => {
-    histRef = hist ? new HistoryPopup(view, hist, () => !!popupRef?.active) : null;
+    histRef = hist ? new HistoryPopup(view, hist) : null;
     return { update: (u: ViewUpdate) => histRef?.update(u), destroy: () => histRef?.destroy() };
   });
   const requestGhost = (view: EditorView) => setTimeout(() => view.dispatch({ effects: refreshGhost.of(null) }));
@@ -846,8 +475,8 @@ export function createEditor(parent: HTMLElement, opts: EditorOptions): DraftEdi
         const sel = view.state.selection.main;
         if (!sel.empty) return null;
         const line = view.state.doc.lineAt(sel.head);
-        // 行の途中では出さない。`@` や `/` の補完の最中も出さない
-        if (sel.head !== line.to || findAtQuery(line.text, line.from)) return null;
+        // 行の途中では出さない
+        if (sel.head !== line.to) return null;
         // 行頭では前の行の続きを出す（前の行の終わりは、打ちかけの行でも前の文節として見る）
         const prevLine = line.number > 1 ? view.state.doc.line(line.number - 1).text : "";
         const d = this.dismissed;
@@ -869,7 +498,7 @@ export function createEditor(parent: HTMLElement, opts: EditorOptions): DraftEdi
   /** 予測の候補（i 番目、既定は選んでいるもの）を確定する。all でなければ次の 1 文節だけ */
   const acceptGhost = (view: EditorView, all: boolean, i?: number) => {
     const shown = ghostRef?.ghost;
-    if (!shown || popupRef?.open) return false;
+    if (!shown) return false;
     const c = shown.cands[i ?? shown.selected];
     if (!c) return false;
     const g = { ...shown, ...c };
@@ -887,20 +516,14 @@ export function createEditor(parent: HTMLElement, opts: EditorOptions): DraftEdi
   };
   const movePredict = (view: EditorView, d: number) => {
     const g = ghostRef?.ghost;
-    if (!predictOpen() || !g || popupRef?.open) return false;
+    if (!predictOpen() || !g) return false;
     // 最初の ↓ は 2 番目へ（1 番目は Tab で確定できる）。↑ は一番下へ
     view.dispatch({ effects: selectPredict.of(g.armed || d < 0 ? g.selected + d : g.selected + 1) });
     return true;
   };
-  const refOpen = () => !!popupRef?.open;
-  const histOpen = () => !refOpen() && !!histRef?.open;
-  /** Ctrl+Space：`@`・`/` の補完の中ならその一覧を、それ以外なら過去の入力の一覧を開く */
+  const histOpen = () => !!histRef?.open;
+  /** Ctrl+Space：過去の入力の一覧を開く */
   const openCompletion = (view: EditorView) => {
-    if (popupRef?.trigger()) {
-      histRef?.close();
-      view.dispatch({ effects: refreshGhost.of(null) });
-      return true;
-    }
     if (!histRef?.show()) return false;
     view.dispatch({ effects: refreshGhost.of(null) });
     return true;
@@ -909,45 +532,27 @@ export function createEditor(parent: HTMLElement, opts: EditorOptions): DraftEdi
     histRef?.close();
     view.dispatch({ effects: refreshGhost.of(null) });
   };
-  // 3 つの一覧のキー操作。開いているのは 1 つだけで、`@`・`/` の一覧、Ctrl+Space の一覧、予測の一覧の順に見る
+  // 2 つの一覧のキー操作。開いているのは 1 つだけで、Ctrl+Space の一覧、予測の一覧の順に見る
   const completionKeys = Prec.highest(
     keymap.of([
-      { key: "ArrowDown", run: (v) => (refOpen() ? (popupRef!.move(1), true) : histOpen() ? (histRef!.move(1), true) : movePredict(v, 1)) },
-      { key: "ArrowUp", run: (v) => (refOpen() ? (popupRef!.move(-1), true) : histOpen() ? (histRef!.move(-1), true) : movePredict(v, -1)) },
+      { key: "ArrowDown", run: (v) => (histOpen() ? (histRef!.move(1), true) : movePredict(v, 1)) },
+      { key: "ArrowUp", run: (v) => (histOpen() ? (histRef!.move(-1), true) : movePredict(v, -1)) },
       {
         key: "Enter",
-        run: (v) =>
-          refOpen()
-            ? !!popupRef!.items.length && (popupRef!.accept(false), true)
-            : histOpen()
-              ? !!histRef!.items.length && (histRef!.accept(), true)
-              : predictOpen() && !!ghostRef!.ghost?.armed && acceptGhost(v, true),
+        run: (v) => (histOpen() ? !!histRef!.items.length && (histRef!.accept(), true) : predictOpen() && !!ghostRef!.ghost?.armed && acceptGhost(v, true)),
       },
-      { key: "Shift-Enter", run: () => (refOpen() && popupRef!.items.length ? (popupRef!.accept(true), true) : false) },
-      // Tab はどの一覧でも選んでいる候補を確定する（候補がなければ何もしない）
-      {
-        key: "Tab",
-        run: (v) =>
-          refOpen()
-            ? (popupRef!.items.length && popupRef!.accept(false), true)
-            : histOpen()
-              ? (histRef!.items.length && histRef!.accept(), true)
-              : acceptGhost(v, true),
-      },
+      // Tab はどちらの一覧でも選んでいる候補を確定する（候補がなければ何もしない）
+      { key: "Tab", run: (v) => (histOpen() ? (histRef!.items.length && histRef!.accept(), true) : acceptGhost(v, true)) },
       // 種類は ←→ で切り替える
-      { key: "ArrowRight", run: () => (refOpen() ? (popupRef!.cycleKind(1), true) : histOpen() ? (histRef!.cycleKind(1), true) : false) },
-      { key: "ArrowLeft", run: () => (refOpen() ? (popupRef!.cycleKind(-1), true) : histOpen() ? (histRef!.cycleKind(-1), true) : false) },
+      { key: "ArrowRight", run: () => (histOpen() ? (histRef!.cycleKind(1), true) : false) },
+      { key: "ArrowLeft", run: () => (histOpen() ? (histRef!.cycleKind(-1), true) : false) },
       { key: "Shift-Delete", run: () => (histOpen() ? (histRef!.exclude(), true) : false) },
       { key: "Ctrl-ArrowRight", mac: "Alt-ArrowRight", run: (v) => acceptGhost(v, false) },
       // Ctrl+Space は IME の切り替えに使っている環境があるので Ctrl+J でも開く
       { key: "Ctrl-Space", run: openCompletion },
       { key: "Ctrl-j", run: openCompletion },
       // 一覧を開かずゴーストテキストだけを出しているときも、Esc はそれを消すだけにする（小窓は隠さない）
-      {
-        key: "Escape",
-        run: (v) =>
-          refOpen() ? (popupRef!.dismiss(), true) : histOpen() ? (closeHistory(v), true) : ghostShown() ? (ghostRef!.dismiss(), true) : false,
-      },
+      { key: "Escape", run: (v) => (histOpen() ? (closeHistory(v), true) : ghostShown() ? (ghostRef!.dismiss(), true) : false) },
     ]),
   );
   // 折り返しは断片を切り替えても（setDoc で状態を作り直しても）引き継ぐ
@@ -959,11 +564,9 @@ export function createEditor(parent: HTMLElement, opts: EditorOptions): DraftEdi
     completionKeys,
     keymap.of([...defaultKeymap.filter((b) => b.key !== "Mod-Enter"), ...historyKeymap]),
     wrapping.of(wrapExt()),
-    placeholder("1行目がタイトルになります。@ で参照・断片、/ でスキルを挿入"),
+    placeholder("1 行目がタイトルになります。画像は貼り付けかドロップで添付できます"),
     titleLine,
     ...(opts.overlay ? [overlayMargin(opts.overlay)] : []),
-    chips,
-    at,
     histPopup,
     ghostPlugin,
     EditorView.updateListener.of((u) => {
@@ -979,7 +582,6 @@ export function createEditor(parent: HTMLElement, opts: EditorOptions): DraftEdi
   return {
     view,
     setDoc(text) {
-      popupRef?.close();
       view.setState(EditorState.create({ doc: text, extensions: extensions(), selection: { anchor: text.length } }));
     },
     getDoc: () => view.state.doc.toString(),
@@ -987,15 +589,9 @@ export function createEditor(parent: HTMLElement, opts: EditorOptions): DraftEdi
       const s = view.state.selection.main;
       return view.state.doc.sliceString(s.from, s.to);
     },
-    setSelection(anchor, head = anchor) {
-      const len = view.state.doc.length;
-      const clamp = (n: number) => Math.max(0, Math.min(len, n));
-      view.dispatch({ selection: { anchor: clamp(anchor), head: clamp(head) }, scrollIntoView: true });
-    },
     focus: () => view.focus(),
-    popupOpen: () => !!popupRef?.open || histOpen() || ghostShown(),
+    popupOpen: () => histOpen() || ghostShown(),
     closePopup: () => {
-      popupRef?.dismiss();
       histRef?.close();
       if (ghostShown()) ghostRef!.dismiss();
     },
