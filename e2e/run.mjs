@@ -993,6 +993,127 @@ await test("置き換えで入力欄を選択できなければ確認を出す",
   assert.deepEqual(await sends(page), [{ text: "ix the bug", keep: false, selectAll: true }]);
 });
 
+// ---- 画像の添付（docs/image-attachments.md） ----
+
+const PNG_1X1 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+
+/** エディタに貼り付けたことにする。files は [名前, 形式, base64]、text は一緒に入っている文字列 */
+async function pasteInto(page, files, text = "") {
+  await page.evaluate(
+    ([files, text]) => {
+      const dt = new DataTransfer();
+      for (const [name, type, b64] of files) dt.items.add(new File([Uint8Array.from(atob(b64), (c) => c.charCodeAt(0))], name, { type }));
+      if (text) dt.setData("text/plain", text);
+      document.querySelector(".cm-content").dispatchEvent(new ClipboardEvent("paste", { clipboardData: dt, bubbles: true, cancelable: true }));
+    },
+    [files, text],
+  );
+  await page.waitForTimeout(150);
+}
+
+async function dropInto(page, files) {
+  await page.evaluate((files) => {
+    const dt = new DataTransfer();
+    for (const [name, type, b64] of files) dt.items.add(new File([Uint8Array.from(atob(b64), (c) => c.charCodeAt(0))], name, { type }));
+    const target = document.querySelector(".cm-content");
+    target.dispatchEvent(new DragEvent("dragover", { dataTransfer: dt, bubbles: true, cancelable: true }));
+    target.dispatchEvent(new DragEvent("drop", { dataTransfer: dt, bubbles: true, cancelable: true }));
+  }, files);
+  await page.waitForTimeout(150);
+}
+
+const thumbs = (page) => page.locator("#attachments .att").count();
+
+await test("画像を貼り付けると添付し、本文のあとに画像も送る", async (page) => {
+  await freshFragment(page);
+  await page.keyboard.type("この画面のボタンが押せない");
+  await pasteInto(page, [["image.png", "image/png", PNG_1X1]]);
+  assert.equal(await thumbs(page), 1);
+  assert.equal(await text(page), "この画面のボタンが押せない", "本文には何も入れない");
+  // サムネイルに画像の中身が出る
+  await page.waitForFunction(() => document.querySelector("#attachments img")?.src.startsWith("data:image/png;base64,"));
+  assert.ok((await page.textContent("#nav .row.selected")).includes("画像 1 枚"));
+  await page.keyboard.press("Control+Enter");
+  await page.waitForSelector(".toast:has-text('画像 1 枚')");
+  assert.deepEqual(await sends(page), [{ text: "この画面のボタンが押せない", keep: false, selectAll: false, images: 1 }]);
+});
+
+await test("文字列も一緒に貼り付けたときは文字列を貼り、画像は添付しない", async (page) => {
+  await freshFragment(page);
+  await pasteInto(page, [["image.png", "image/png", PNG_1X1]], "A1 セルの値");
+  assert.equal(await thumbs(page), 0);
+  assert.equal(await text(page), "A1 セルの値");
+});
+
+await test("画像ファイルをドロップして添付し、画像でないファイルは断る", async (page) => {
+  await freshFragment(page);
+  await dropInto(page, [
+    ["screen.png", "image/png", PNG_1X1],
+    ["notes.pdf", "application/pdf", btoa("%PDF-1.4")],
+  ]);
+  assert.equal(await thumbs(page), 1);
+  assert.ok((await page.getAttribute("#attachments .att-open", "title")).startsWith("screen.png"));
+  await page.waitForSelector(".toast.error:has-text('PNG・JPEG・GIF・WebP')");
+});
+
+await test("画像だけの断片は空として消さず、本文がなくても画像だけを送れる", async (page) => {
+  await freshFragment(page);
+  await pasteInto(page, [["image.png", "image/png", PNG_1X1]]);
+  const n = await rows(page);
+  // 別の断片に移っても消えない
+  await page.keyboard.press("Control+n");
+  await page.waitForTimeout(100);
+  assert.equal(await rows(page), n + 1);
+  await page.locator("#nav .row", { hasText: "画像 1 枚" }).locator(".row-main").click();
+  assert.equal(await thumbs(page), 1);
+  await page.keyboard.press("Control+Enter");
+  await page.waitForSelector(".toast:has-text('画像 1 枚')");
+  assert.deepEqual(await sends(page), [{ text: "", keep: false, selectAll: false, images: 1 }]);
+});
+
+await test("サムネイルから大きく表示し、コピーし、添付から外す", async (page) => {
+  await freshFragment(page);
+  await page.keyboard.type("見て");
+  await pasteInto(page, [["image.png", "image/png", PNG_1X1]]);
+  await pasteInto(page, [["image.png", "image/png", PNG_1X1]]);
+  assert.equal(await thumbs(page), 2);
+  await page.click("#attachments .att:first-child .att-open");
+  await page.waitForSelector("#image-view[open]");
+  assert.equal(await page.textContent("#image-view-title"), "画像 1");
+  await page.click("#image-view-copy");
+  await page.waitForSelector(".toast:has-text('画像をコピーしました')");
+  assert.equal((await page.evaluate(() => window.__mockCopiedImages)).length, 1);
+  await page.keyboard.press("Escape");
+  await page.waitForSelector("#image-view", { state: "hidden" });
+  await page.hover("#attachments .att:first-child");
+  await page.click("#attachments .att:first-child .att-remove");
+  await page.waitForTimeout(100);
+  assert.equal(await thumbs(page), 1);
+  assert.ok((await page.textContent("#nav .row.selected")).includes("画像 1 枚"));
+});
+
+await test("書き出しに画像を含め、読み込むと画像も戻る", async (page) => {
+  await freshFragment(page);
+  await page.keyboard.type("画像つきの断片");
+  await pasteInto(page, [["image.png", "image/png", PNG_1X1]]);
+  await page.click("#ws-button");
+  await page.click("#export-data");
+  await page.waitForSelector(".toast:has-text('書き出しました')");
+  const files = await page.evaluate(() => window.__mockFiles);
+  const [name, json] = Object.entries(files)[0];
+  const data = JSON.parse(json);
+  assert.equal(data.version, 2);
+  assert.equal(data.attachments.length, 1);
+  assert.equal(data.attachments[0].data, PNG_1X1);
+  // 別の PC で書いた（ID の違う）断片として読み込む
+  const f = data.fragments.find((x) => x.body === "画像つきの断片");
+  const other = { ...data, fragments: [{ ...f, id: "from-other-pc" }], attachments: [{ ...data.attachments[0], id: "img-2", fragmentId: "from-other-pc" }] };
+  await page.evaluate(([n, t]) => (window.__mockFiles[n] = t), [name, JSON.stringify(other)]);
+  await page.click("#ws-button");
+  await page.click("#import-data");
+  await page.waitForSelector(".toast:has-text('画像 1 枚を取り込み')");
+});
+
 await browser.close();
 await server.close();
 console.log(failed ? `\n${failed} 件失敗` : "\nすべて成功");

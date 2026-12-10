@@ -7,6 +7,7 @@
 //! 小窓を呼び出し元の入力欄のそばに出すための位置の計算（[`place_popover`]）も
 //! OS に依存しない形でここに置く。
 
+pub mod clip_image;
 mod popover;
 
 pub use popover::{place_popover, CallerAnchor, Rect};
@@ -92,6 +93,10 @@ pub trait Platform: Send + Sync {
     /// `text` をクリップボードに入れるだけ。
     fn copy_text(&self, text: &str) -> Result<()>;
 
+    /// 画像（`mime` の形式のバイト列）をクリップボードに入れる。貼るのは [`Platform::send_shortcut`]。
+    /// 続けて貼るときは、送信先がクリップボードを読み終えるまで呼び出し側で待つこと。
+    fn copy_image(&self, mime: &str, data: &[u8]) -> Result<()>;
+
     /// Windows のクリップボード履歴（新しい順のテキストのみ）。
     /// 利用者が履歴を有効にしていて、アプリにフォーカスがあるときだけ読める。
     fn clipboard_history(&self, limit: usize) -> Vec<String>;
@@ -132,6 +137,28 @@ pub struct Pasted {
     pub select_all: bool,
 }
 
+/// [`DummyPlatform`] のクリップボードの中身。
+#[derive(Debug, Clone)]
+enum Clip {
+    Text(String),
+    /// 画像の形式と大きさ
+    Image(String, usize),
+}
+
+impl Default for Clip {
+    fn default() -> Self {
+        Clip::Text(String::new())
+    }
+}
+
+/// 貼り付けた画像（[`DummyPlatform`] が記録する）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PastedImage {
+    pub target: TargetWindow,
+    pub mime: String,
+    pub size: usize,
+}
+
 /// 何もしない実装。貼り付けた内容を記録するので、テストで送信の流れを確かめられる。
 /// 入力欄（`input`）があれば、`Ctrl+A`・`Ctrl+V` をその中身に反映する。
 #[derive(Default)]
@@ -139,6 +166,11 @@ pub struct DummyPlatform {
     pub foreground: Mutex<Option<TargetWindow>>,
     pub pasted: Mutex<Vec<Pasted>>,
     pub copied: Mutex<Vec<String>>,
+    pub pasted_images: Mutex<Vec<PastedImage>>,
+    /// コピーした画像（形式と大きさ）
+    pub copied_images: Mutex<Vec<(String, usize)>>,
+    /// 画像をクリップボードに入れるのを失敗させる（テスト用）
+    pub fail_images: Mutex<bool>,
     pub history: Mutex<Vec<String>>,
     /// 呼び出し元の入力欄の中身（`caller_input` が返す）
     pub input: Mutex<Option<CallerInput>>,
@@ -146,7 +178,7 @@ pub struct DummyPlatform {
     pub dropped: Mutex<Vec<Shortcut>>,
     /// 貼り付けを二重に反映する（二重に入った場合を試す）
     pub paste_twice: Mutex<bool>,
-    clipboard: Mutex<String>,
+    clipboard: Mutex<Clip>,
     selected_all: Mutex<bool>,
 }
 
@@ -181,13 +213,20 @@ impl Platform for DummyPlatform {
                 *self.selected_all.lock().unwrap() = true;
             }
             Shortcut::Paste => {
-                let text = self.clipboard.lock().unwrap().clone();
+                let target = self.foreground.lock().unwrap().clone().expect("貼り付け先がない");
+                let text = match self.clipboard.lock().unwrap().clone() {
+                    Clip::Text(text) => text,
+                    // 画像は入力欄の外に添付される（入力欄の文字列は変わらない）
+                    Clip::Image(mime, size) => {
+                        self.pasted_images.lock().unwrap().push(PastedImage { target, mime, size });
+                        return Ok(());
+                    }
+                };
                 let times = if *self.paste_twice.lock().unwrap() { 2 } else { 1 };
                 if let Some(i) = input.as_mut() {
                     i.before.push_str(&text.repeat(times));
                     i.selected.clear();
                 }
-                let target = self.foreground.lock().unwrap().clone().expect("貼り付け先がない");
                 let select_all = std::mem::take(&mut *self.selected_all.lock().unwrap());
                 self.pasted.lock().unwrap().push(Pasted { target, text, select_all });
             }
@@ -197,7 +236,16 @@ impl Platform for DummyPlatform {
 
     fn copy_text(&self, text: &str) -> Result<()> {
         self.copied.lock().unwrap().push(text.to_string());
-        *self.clipboard.lock().unwrap() = text.to_string();
+        *self.clipboard.lock().unwrap() = Clip::Text(text.to_string());
+        Ok(())
+    }
+
+    fn copy_image(&self, mime: &str, data: &[u8]) -> Result<()> {
+        if *self.fail_images.lock().unwrap() {
+            anyhow::bail!("画像をクリップボードに入れられませんでした");
+        }
+        self.copied_images.lock().unwrap().push((mime.into(), data.len()));
+        *self.clipboard.lock().unwrap() = Clip::Image(mime.into(), data.len());
         Ok(())
     }
 
@@ -223,6 +271,9 @@ impl<P: Platform + ?Sized> Platform for Arc<P> {
     }
     fn copy_text(&self, text: &str) -> Result<()> {
         (**self).copy_text(text)
+    }
+    fn copy_image(&self, mime: &str, data: &[u8]) -> Result<()> {
+        (**self).copy_image(mime, data)
     }
     fn clipboard_history(&self, limit: usize) -> Vec<String> {
         (**self).clipboard_history(limit)

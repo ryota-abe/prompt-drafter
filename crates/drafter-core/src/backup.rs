@@ -7,19 +7,24 @@
 //!   （リポジトリのローカルパスは PC ごとに違うことがあるため上書きしない）。
 //! - 断片：同じ ID がなければ追加する。あれば更新時刻が新しい方を残す。
 //! - 送信履歴：同じもの（断片・送信先・本文・時刻が一致）がなければ追加する。
+//! - 添付した画像（版 2 から）：断片を追加・更新したときだけ、その断片の画像をファイルのものに置き換える。
+//!   手元の断片の方が新しければ手元の画像を残す。
 
+use crate::attachment::check_image;
 use crate::store::{row_to_fragment, Fragment, SendRecord, Store, FRAGMENT_COLS};
 use crate::workspace::Workspace;
 use crate::now_ms;
 use anyhow::{bail, Context, Result};
+use base64::engine::general_purpose::STANDARD as BASE64;
+use base64::Engine;
 use rusqlite::params;
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 
 /// 書き出したファイルの目印。
 pub const EXPORT_FORMAT: &str = "prompt-drafter-export";
-/// 書き出し形式の版。読めるのはこの版まで。
-pub const EXPORT_VERSION: u32 = 1;
+/// 書き出し形式の版。読めるのはこの版まで。版 2 で添付した画像を足した。
+pub const EXPORT_VERSION: u32 = 2;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -33,6 +38,22 @@ pub struct ExportData {
     pub fragments: Vec<Fragment>,
     #[serde(default)]
     pub sends: Vec<SendRecord>,
+    #[serde(default)]
+    pub attachments: Vec<ExportAttachment>,
+}
+
+/// 書き出した画像。中身は base64。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExportAttachment {
+    pub id: String,
+    pub fragment_id: String,
+    pub position: i64,
+    pub mime: String,
+    #[serde(default)]
+    pub name: Option<String>,
+    pub created_at: i64,
+    pub data: String,
 }
 
 /// 読み込みの結果（件数）。
@@ -45,6 +66,7 @@ pub struct ImportSummary {
     pub fragments_updated: usize,
     pub fragments_skipped: usize,
     pub sends_added: usize,
+    pub attachments_added: usize,
 }
 
 impl ExportData {
@@ -90,6 +112,23 @@ impl Store {
                 })
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
+        let mut stmt = self.conn.prepare(
+            "SELECT id, fragment_id, position, mime, name, created_at, data FROM attachments
+             WHERE fragment_id IN (SELECT id FROM fragments) ORDER BY fragment_id, position, created_at",
+        )?;
+        let attachments = stmt
+            .query_map([], |r| {
+                Ok(ExportAttachment {
+                    id: r.get(0)?,
+                    fragment_id: r.get(1)?,
+                    position: r.get(2)?,
+                    mime: r.get(3)?,
+                    name: r.get(4)?,
+                    created_at: r.get(5)?,
+                    data: BASE64.encode(r.get::<_, Vec<u8>>(6)?),
+                })
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
         Ok(ExportData {
             format: EXPORT_FORMAT.to_string(),
             version: EXPORT_VERSION,
@@ -97,12 +136,22 @@ impl Store {
             workspaces,
             fragments,
             sends,
+            attachments,
         })
     }
 
     /// 書き出したデータを統合する。途中で失敗したら何も変えない。
     pub fn import_all(&mut self, data: &ExportData) -> Result<ImportSummary> {
         let mut sum = ImportSummary::default();
+        // 中身を先に確かめる（壊れた画像があれば何も変えずにやめる）
+        let mut images = Vec::with_capacity(data.attachments.len());
+        for a in &data.attachments {
+            let bytes = BASE64.decode(a.data.trim()).context("画像の中身が正しくありません")?;
+            let mime = check_image(&bytes)?;
+            images.push((a, mime, bytes));
+        }
+        // 追加・更新した断片（画像をファイルのものに置き換える）
+        let mut taken: std::collections::HashSet<&str> = std::collections::HashSet::new();
         let tx = self.conn.transaction()?;
         let now = now_ms();
 
@@ -142,6 +191,7 @@ impl Store {
                         values,
                     )?;
                     sum.fragments_added += 1;
+                    taken.insert(&f.id);
                 }
                 Some(t) if f.updated_at > t => {
                     tx.execute(
@@ -151,6 +201,7 @@ impl Store {
                         values,
                     )?;
                     sum.fragments_updated += 1;
+                    taken.insert(&f.id);
                 }
                 Some(_) => sum.fragments_skipped += 1,
             }
@@ -170,6 +221,22 @@ impl Store {
                 params![s.fragment_id, s.workspace_id, s.destination, s.text, s.sent_at],
             )?;
             sum.sends_added += 1;
+        }
+
+        for id in &taken {
+            tx.execute("DELETE FROM attachments WHERE fragment_id = ?1", [id])?;
+        }
+        for (a, mime, bytes) in &images {
+            if !taken.contains(a.fragment_id.as_str()) {
+                continue;
+            }
+            // 同じ ID の画像が別の断片に残っていても、ファイルの断片の方に付け替える
+            tx.execute(
+                "INSERT OR REPLACE INTO attachments(id, fragment_id, position, mime, name, data, created_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                params![a.id, a.fragment_id, a.position, mime, a.name, bytes, a.created_at],
+            )?;
+            sum.attachments_added += 1;
         }
 
         tx.commit()?;
@@ -293,5 +360,66 @@ mod tests {
         let sum = dst.import_from_file(&path).unwrap();
         assert_eq!(sum.fragments_added, 2);
         assert_eq!(dst.list_fragments(&ws.id, None).unwrap().len(), 2);
+    }
+
+    const PNG: &[u8] = b"\x89PNG\r\n\x1a\n0000";
+    const JPEG: &[u8] = &[0xFF, 0xD8, 0xFF, 0xE0, 0, 0];
+
+    #[test]
+    fn roundtrips_attachments_and_keeps_newer_side() {
+        let (src, ws) = sample();
+        let a = src.list_fragments(&ws.id, Some(Status::Active)).unwrap().remove(0);
+        src.add_attachment(&a.id, Some("shot.png"), PNG).unwrap();
+        src.add_attachment(&a.id, None, JPEG).unwrap();
+        let data = src.export_all().unwrap();
+        assert_eq!(data.version, 2);
+        assert_eq!(data.attachments.len(), 2);
+
+        let mut dst = Store::open_in_memory().unwrap();
+        let json = data.to_json().unwrap();
+        let sum = dst.import_all(&ExportData::from_json(&json).unwrap()).unwrap();
+        assert_eq!(sum.attachments_added, 2);
+        let got = dst.attachments(&a.id).unwrap();
+        assert_eq!(got, src.attachments(&a.id).unwrap());
+        assert_eq!(dst.attachment_data(&got[1].id).unwrap().1, JPEG);
+
+        // 同じファイルをもう一度読み込んでも増えない
+        let again = dst.import_all(&ExportData::from_json(&json).unwrap()).unwrap();
+        assert_eq!(again.attachments_added, 0);
+        assert_eq!(dst.attachments(&a.id).unwrap().len(), 2);
+
+        // 手元で画像を外すと手元の方が新しくなり、古いファイルを読んでも戻らない
+        dst.remove_attachment(&got[0].id).unwrap();
+        dst.import_all(&data).unwrap();
+        assert_eq!(dst.attachments(&a.id).unwrap().len(), 1);
+
+        // 相手側で画像を足した（相手の方が新しい）なら、相手の画像に置き換える
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        src.add_attachment(&a.id, None, PNG).unwrap();
+        let sum = dst.import_all(&src.export_all().unwrap()).unwrap();
+        assert_eq!((sum.fragments_updated, sum.attachments_added), (1, 3));
+        assert_eq!(dst.attachments(&a.id).unwrap(), src.attachments(&a.id).unwrap());
+    }
+
+    #[test]
+    fn rejects_broken_attachment_without_changes() {
+        let (src, ws) = sample();
+        let a = src.list_fragments(&ws.id, Some(Status::Active)).unwrap().remove(0);
+        src.add_attachment(&a.id, None, PNG).unwrap();
+        let mut data = src.export_all().unwrap();
+        data.attachments[0].data = "!!!".into();
+        let mut dst = Store::open_in_memory().unwrap();
+        assert!(dst.import_all(&data).is_err());
+        assert!(dst.list_workspaces().unwrap().is_empty());
+    }
+
+    #[test]
+    fn reads_version_1_files() {
+        let v1 = format!(
+            r#"{{"format":"{EXPORT_FORMAT}","version":1,"exportedAt":0,"fragments":[{{"id":"f","workspaceId":"w","body":"b","status":"active","pinned":false,"createdAt":1,"updatedAt":1,"lastUsedAt":null,"lastSentAt":null,"lastSentTo":null}}]}}"#
+        );
+        let mut dst = Store::open_in_memory().unwrap();
+        let sum = dst.import_all(&ExportData::from_json(&v1).unwrap()).unwrap();
+        assert_eq!((sum.fragments_added, sum.attachments_added), (1, 0));
     }
 }

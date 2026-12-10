@@ -26,6 +26,7 @@ import {
 } from "./fonts";
 import { parseTokens, renderLabels } from "./tokens";
 import { MAX_CLIP, SuggestIndex } from "./suggest";
+import { bytesToBase64, imageProblem, pastedImages } from "./image";
 
 // ---- 状態 -------------------------------------------------------------------
 
@@ -186,8 +187,9 @@ async function flushSave() {
 
 // ---- 断片の操作 ---------------------------------------------------------------
 
+/** 本文が空で画像もない（一覧から消し、新しい断片の代わりに使い回す） */
 function isEmpty(f: Fragment) {
-  return !f.body.trim();
+  return !f.body.trim() && !f.attachments.length;
 }
 
 async function selectFragment(id: string | null, focus = true) {
@@ -285,7 +287,7 @@ async function sendNow(keep: boolean, id: string, mode: SendMode) {
   await flushSave();
   const f = ui.fragments.find((x) => x.id === id);
   if (!f) return;
-  if (!renderLabels(f.body).trim()) {
+  if (!renderLabels(f.body).trim() && !f.attachments.length) {
     toast("本文が空です", "error");
     return;
   }
@@ -307,12 +309,13 @@ async function sendNow(keep: boolean, id: string, mode: SendMode) {
   upsert(r.fragment);
   if (r.kind === "mismatch") {
     render();
-    toast(`${dest} の入力欄が送った文と違うようです。確かめてください（断片は残しています）`, "error");
+    const images = r.fragment.attachments.length ? "画像は送っていません。" : "";
+    toast(`${dest} の入力欄が送った文と違うようです。確かめてください（断片は残しています）。${images}`, "error");
     return;
   }
   if (r.kind === "copied") {
     render();
-    toast("クリップボードにコピーしました");
+    toast(r.fragment.attachments.length ? "本文をコピーしました。画像はサムネイルのコピーから貼り付けてください" : "クリップボードにコピーしました");
     return;
   }
   if (!keep && ui.currentId === id) {
@@ -321,7 +324,9 @@ async function sendNow(keep: boolean, id: string, mode: SendMode) {
     else await newFragment();
   }
   render();
-  toast(keep ? `${dest} に送信しました（残しています）` : `${dest} に送信してアーカイブしました`);
+  const images = r.images ? `（画像 ${r.images} 枚）` : "";
+  toast(keep ? `${dest} に送信しました${images}（残しています）` : `${dest} に送信してアーカイブしました${images}`);
+  if (r.imageNote) toast(r.imageNote, "error");
 }
 
 // ---- 差分で送れないときの確認（docs/caller-import.md 4.1） ------------------------
@@ -364,7 +369,7 @@ const sameInput = (a: InputSnapshot, b: InputSnapshot) => a.before === b.before 
 
 /** 取り込んだまま手を加えていない断片（空の断片と同じに扱い、使い回す） */
 function untouchedImport(f: Fragment) {
-  return !!f.origin && f.body === inputText(f.origin);
+  return !!f.origin && f.body === inputText(f.origin) && !f.attachments.length;
 }
 
 /** 取り込んだ断片のカーソルを、呼び出し元のキャレット（書き足した分の後ろ）に合わせる */
@@ -514,8 +519,9 @@ function previewText(f: Fragment) {
 
 function rowContent(f: Fragment) {
   const sent = f.status === "archived" && f.lastSentAt;
+  const images = f.attachments.length ? ` · 画像 ${f.attachments.length} 枚` : "";
   const meta = (tail: string) =>
-    h("span", { class: "row-preview" }, [timeEl(sent ? f.lastSentAt! : f.updatedAt), `${sent ? `に${f.lastSentTo ?? ""}へ送信` : ""}${tail}`]);
+    h("span", { class: "row-preview" }, [timeEl(sent ? f.lastSentAt! : f.updatedAt), `${sent ? `に${f.lastSentTo ?? ""}へ送信` : ""}${images}${tail}`]);
   if (isShort(f)) {
     // 短い断片は本文がタイトルに収まるので、2段目は日時だけにする
     const lead = leadToken(f);
@@ -627,7 +633,98 @@ function render() {
   renderHeader();
   renderNav();
   renderBanner();
+  renderAttachments();
   renderSend();
+}
+
+// ---- 添付した画像（docs/image-attachments.md） ------------------------------------
+
+/** 画像の中身（data URL）。添付の ID ごとに一度だけ読む */
+const imageUrls = new Map<string, Promise<string | undefined>>();
+
+function imageUrl(id: string) {
+  let p = imageUrls.get(id);
+  if (!p) {
+    p = backend.attachmentData(id).catch(() => undefined);
+    imageUrls.set(id, p);
+  }
+  return p;
+}
+
+function renderAttachments() {
+  const f = current();
+  const box = $("#attachments");
+  const list = f?.attachments ?? [];
+  box.hidden = !list.length;
+  box.replaceChildren(
+    ...list.map((a, i) => {
+      const label = a.name ?? `画像 ${i + 1}`;
+      const img = h("img", { alt: label, draggable: "false" });
+      imageUrl(a.id).then((url) => url && (img.src = url));
+      return h("div", { class: "att", "data-id": a.id }, [
+        h("button", { class: "att-open", type: "button", title: `${label}（クリックで拡大）`, "aria-label": `${label}を大きく表示`, onclick: () => openImage(a.id, label) }, img),
+        h("span", { class: "att-actions" }, [
+          h("button", { class: "att-action att-copy", type: "button", title: "コピー", "aria-label": `${label}をコピー`, onclick: () => copyImage(a.id) }, "コピー"),
+          h("button", { class: "att-action att-remove", type: "button", title: "添付から外す", "aria-label": `${label}を添付から外す`, onclick: () => removeImage(a.id) }, "×"),
+        ]),
+      ]);
+    }),
+  );
+}
+
+/** 画像を今の断片に添付する。断片がなければ作る */
+async function attachFiles(files: File[]) {
+  if (!files.length) return;
+  let f = current();
+  if (!f || f.status === "archived") {
+    await newFragment();
+    f = current();
+  }
+  if (!f) return;
+  await flushSave();
+  for (const file of files) {
+    const problem = imageProblem(file);
+    if (problem) {
+      toast(problem, "error");
+      continue;
+    }
+    const data = bytesToBase64(new Uint8Array(await file.arrayBuffer()));
+    // 貼り付けた画像は「image.png」のような名前しか持たないので名前を残さない
+    const name = file.name && !/^image\.\w+$/.test(file.name) ? file.name : null;
+    const u = await guard(backend.addAttachment(f.id, name, data));
+    if (!u) break;
+    upsert({ ...u, body: current()?.id === u.id ? (current()?.body ?? u.body) : u.body });
+  }
+  render();
+  editor.focus();
+}
+
+async function removeImage(id: string) {
+  const f = await guard(backend.removeAttachment(id));
+  if (!f) return;
+  imageUrls.delete(id);
+  upsert({ ...f, body: ui.fragments.find((x) => x.id === f.id)?.body ?? f.body });
+  render();
+  editor.focus();
+}
+
+async function copyImage(id: string) {
+  if ((await guard(backend.copyAttachment(id).then(() => true))) === true) toast("画像をコピーしました");
+}
+
+function openImage(id: string, label: string) {
+  const img = $<HTMLImageElement>("#image-view-img");
+  img.alt = label;
+  img.removeAttribute("src");
+  imageUrl(id).then((url) => url && (img.src = url));
+  $("#image-view-title").textContent = label;
+  $("#image-view-copy").onclick = () => copyImage(id);
+  $("#image-view-remove").onclick = () => {
+    $<HTMLDialogElement>("#image-view").close();
+    removeImage(id);
+  };
+  $<HTMLDialogElement>("#image-view").showModal();
+  $("#image-view-close").focus();
 }
 
 // ---- Ctrl+P：断片の切り替え ----------------------------------------------------
@@ -1020,6 +1117,7 @@ async function importData() {
   const parts = [
     sum.fragmentsAdded && `断片 ${sum.fragmentsAdded} 件を追加`,
     sum.fragmentsUpdated && `${sum.fragmentsUpdated} 件を更新`,
+    sum.attachmentsAdded && `画像 ${sum.attachmentsAdded} 枚を取り込み`,
     sum.workspacesAdded && `ワークスペース ${sum.workspacesAdded} 件を追加`,
   ].filter(Boolean);
   toast(parts.length ? `${parts.join("、")}しました` : "新しいデータはありませんでした");
@@ -1111,6 +1209,7 @@ function shell() {
       <nav id="nav" aria-label="断片の一覧"></nav>
       <section id="pane">
         <div id="banner" class="banner" hidden></div>
+        <div id="attachments" class="attachments" aria-label="添付した画像" hidden></div>
         <div id="editor"></div>
         <div class="pane-float">
           <span class="send-wrap">
@@ -1188,6 +1287,18 @@ function shell() {
         </div>
       </form>
     </dialog>
+    <dialog id="image-view" class="image-view">
+      <form method="dialog">
+        <h2 id="image-view-title"></h2>
+        <img id="image-view-img" alt="" />
+        <div class="dialog-actions">
+          <button id="image-view-remove" type="button" class="danger">添付から外す</button>
+          <span class="spacer"></span>
+          <button id="image-view-copy" type="button">コピー</button>
+          <button id="image-view-close" type="submit" class="primary">閉じる</button>
+        </div>
+      </form>
+    </dialog>
     <div id="toasts" aria-live="polite"></div>
   </div>`;
   $("#pin-button").append(pinSvg(16));
@@ -1258,6 +1369,47 @@ function wire() {
   // 選んだ時点でエディタにも反映して見比べられるようにする
   for (const id of ["#editor-font", "#editor-font-size", "#editor-line-height"]) $(id).addEventListener("change", () => setDisplay(displayFromForm()));
   document.addEventListener("keydown", onKey, true);
+  $("#image-view").addEventListener("close", () => editor.focus());
+  // 画像だけを貼り付けたら添付する（文字列もあればエディタが文字列を貼る）
+  $("#editor").addEventListener(
+    "paste",
+    (e) => {
+      const files = pastedImages(e.clipboardData);
+      if (!files.length) return;
+      e.preventDefault();
+      e.stopPropagation();
+      attachFiles(files);
+    },
+    true,
+  );
+  // ファイルのドロップ。エディタに文字列として入らないよう先に受け取る
+  const pane = $("#pane");
+  const hasFiles = (e: DragEvent) => !!e.dataTransfer && [...e.dataTransfer.types].includes("Files");
+  pane.addEventListener(
+    "dragover",
+    (e) => {
+      if (!hasFiles(e)) return;
+      e.preventDefault();
+      e.stopPropagation();
+      e.dataTransfer!.dropEffect = "copy";
+      pane.classList.add("drop-target");
+    },
+    true,
+  );
+  pane.addEventListener("dragleave", (e) => {
+    if (!pane.contains(e.relatedTarget as Node | null)) pane.classList.remove("drop-target");
+  });
+  pane.addEventListener(
+    "drop",
+    (e) => {
+      pane.classList.remove("drop-target");
+      if (!hasFiles(e)) return;
+      e.preventDefault();
+      e.stopPropagation();
+      attachFiles(pastedImages(e.dataTransfer, true));
+    },
+    true,
+  );
 }
 
 async function onSummoned(s: AppState, input: CallerInput | null) {
