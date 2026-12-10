@@ -26,13 +26,13 @@
     "commands": [
       {
         "command": "promptMemo.open",
-        "title": "プロンプトメモを開く",
-        "category": "プロンプトメモ"
+        "title": "Open",
+        "category": "Prompt Memo"
       },
       {
         "command": "promptMemo.openFolder",
-        "title": "保存先のフォルダーを開く",
-        "category": "プロンプトメモ"
+        "title": "Open Storage Folder",
+        "category": "Prompt Memo"
       }
     ],
     "keybindings": [
