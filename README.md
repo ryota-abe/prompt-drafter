@@ -117,8 +117,8 @@ PC に入っていないフォント（ポータブル版を別の PC に持っ�
 
 ## ポータブル版
 
-インストールせずに使える版。CI の成果物 `prompt-drafter-portable-<バージョン>`（ZIP）を展開し、
-`prompt-drafter.exe` を起動する。
+インストールせずに使える版。[Releases](https://github.com/ryota-abe/prompt-drafter/releases/latest) の
+`prompt-drafter-portable-<バージョン>.zip` を展開し、`prompt-drafter.exe` を起動する。
 
 - exe と同じフォルダーに `portable.txt`（または `data` フォルダー）があると、ポータブル版として動く。
   データ（断片の DB、リポジトリのクローン、WebView のプロファイル）はすべて同じフォルダーの `data\` に置き、
@@ -134,6 +134,11 @@ exe とインストーラーのバージョンは「メジャー.マイナー.�
 `node scripts/set-version.mjs` を実行し、パッチ番号を HEAD までのコミット数にする。ビルドごとに番号が増えるので、
 exe のプロパティ（詳細タブのファイル バージョン・製品バージョン）、トレイのメニューとツールチップ、成果物の名前で
 どのビルドかが分かり、インストーラーは古い版を上書きする。
+
+main に push されるたびに、CI（Windows）がタグ `v<バージョン>` のリリースを作り、インストーラー（NSIS の exe と MSI）と
+ポータブル版の ZIP を置く。最新版は [Releases の最新](https://github.com/ryota-abe/prompt-drafter/releases/latest) から、
+GitHub にログインせずにダウンロードできる（リポジトリが公開のとき）。プルリクエストのビルドはリリースにせず、
+Actions の成果物にだけ残す。
 
 - メジャー・マイナーを上げるときは `Cargo.toml` の `[workspace.package]` の `version` を手で書き換える
   （`node scripts/set-version.mjs 0.2.0` で 3 か所をまとめて書き換えられる）。パッチ番号は CI が決めるのでコミットしない。
