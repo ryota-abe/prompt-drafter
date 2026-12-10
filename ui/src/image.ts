@@ -36,7 +36,8 @@ export function imageProblem(file: Pick<File, "type" | "size">): string | null {
 /** 画像（data URL）をクリップボードに入れる。PNG 以外は PNG にしてから入れる（クリップボードは PNG しか受け付けないため） */
 export async function copyImageToClipboard(dataUrl: string): Promise<void> {
   try {
-    let blob = await (await fetch(dataUrl)).blob();
+    // fetch(dataUrl) は使わない。VS Code の画面の CSP（connect-src なし）で止められる（Failed to fetch）
+    let blob = dataUrlToBlob(dataUrl);
     if (blob.type !== "image/png") {
       // GIF は最初のコマだけになる
       const bmp = await createImageBitmap(blob);
@@ -48,4 +49,14 @@ export async function copyImageToClipboard(dataUrl: string): Promise<void> {
   } catch (e) {
     throw new Error(`画像をクリップボードに入れられませんでした（${e instanceof Error ? e.message : String(e)}）`);
   }
+}
+
+/** data URL（base64）を Blob にする */
+export function dataUrlToBlob(dataUrl: string): Blob {
+  const m = /^data:([^;,]+)?(;base64)?,(.*)$/s.exec(dataUrl);
+  if (!m || !m[2]) throw new Error("画像のデータを読めませんでした");
+  const bin = atob(m[3]);
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  return new Blob([bytes], { type: m[1] ?? "application/octet-stream" });
 }

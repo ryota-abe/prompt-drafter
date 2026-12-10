@@ -63,6 +63,8 @@
 html,
 body {
   margin: 0;
+  /* VS Code は Webview の body に左右 20px の余白（padding: 0 20px）を付けるので消す */
+  padding: 0;
   height: 100%;
   background: var(--bg);
   color: var(--text);
