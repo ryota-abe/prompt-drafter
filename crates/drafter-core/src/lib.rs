@@ -14,6 +14,7 @@ pub mod skills;
 pub mod store;
 pub mod title;
 pub mod token;
+pub mod update;
 pub mod workspace;
 
 pub use attachment::Attachment;

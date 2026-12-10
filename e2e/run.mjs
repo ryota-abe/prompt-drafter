@@ -1114,6 +1114,63 @@ await test("書き出しに画像を含め、読み込むと画像も戻る", as
   await page.waitForSelector(".toast:has-text('画像 1 枚を取り込み')");
 });
 
+// ---- 更新（docs/update.md） ----
+
+const UPDATE = {
+  current: "0.1.0",
+  latest: "0.1.95",
+  pageUrl: "https://github.com/ryota-abe/prompt-drafter/releases/tag/v0.1.95",
+  kind: "nsis",
+  asset: { name: "Prompt.Drafter_0.1.95_x64-setup.exe", browserDownloadUrl: "https://github.com/x", size: 1, digest: null },
+};
+
+await test("更新を確認して、新しいバージョンがあれば入れて起動し直す", async (page) => {
+  await freshFragment(page);
+  await page.keyboard.type("更新の前に書いていた文");
+  await page.click("#ws-button");
+  await page.click("#check-update");
+  await page.waitForSelector(".toast:has-text('バージョン 0.1.0 が最新です')");
+  assert.equal(await page.isHidden("#update-bar"), true);
+
+  await page.evaluate((u) => (window.__mockUpdate = u), UPDATE);
+  await page.click("#ws-button");
+  await page.click("#check-update");
+  await page.waitForSelector("#update-bar:has-text('新しいバージョン 0.1.95 があります（今は 0.1.0）')");
+  await page.click(".cm-content");
+  await page.keyboard.type("。");
+  // 書きかけの本文は入れる前に保存する（保存を待たずに押す）
+  await page.click("#update-install");
+  await page.waitForFunction(() => window.__mockInstalled === 1);
+  assert.ok((await page.textContent("#nav")).includes("更新の前に書いていた文。"));
+});
+
+await test("定期的な確認で見つかった更新を知らせ、「あとで」で隠す。失敗したら知らせる", async (page) => {
+  await page.evaluate((u) => window.__mockUpdateFound(u), UPDATE);
+  await page.waitForSelector("#update-bar:has-text('0.1.95')");
+  await page.click("#update-later");
+  await page.waitForSelector("#update-bar", { state: "hidden" });
+  // 自分で確かめると、もう一度出す
+  await page.evaluate((u) => (window.__mockUpdate = u), UPDATE);
+  await page.click("#ws-button");
+  await page.click("#check-update");
+  await page.waitForSelector("#update-bar:has-text('0.1.95')");
+  await page.evaluate(() => (window.__mockInstallError = "ダウンロードしたファイルのハッシュが合いません"));
+  await page.click("#update-install");
+  await page.waitForSelector(".toast.error:has-text('ハッシュが合いません')");
+  await page.waitForSelector("#update-install");
+});
+
+await test("表示設定で更新の自動確認を切れる", async (page) => {
+  await openDisplay(page);
+  assert.equal(await page.isChecked("#update-check"), true);
+  await page.uncheck("#update-check");
+  await page.click("#display button[type=submit]");
+  await page.waitForSelector("#display", { state: "hidden" });
+  assert.equal(await page.evaluate(() => localStorage.getItem("drafter.ui.update_check")), "off");
+  await openDisplay(page);
+  assert.equal(await page.isChecked("#update-check"), false);
+});
+
 await browser.close();
 await server.close();
 console.log(failed ? `\n${failed} 件失敗` : "\nすべて成功");

@@ -8,6 +8,7 @@ import {
   type InputSnapshot,
   type RepoStatus,
   type SendMode,
+  type UpdateInfo,
   type Workspace,
   createBackend,
   inTauri,
@@ -494,6 +495,7 @@ function renderWsMenu() {
     h("button", { class: "menu-item", role: "menuitem", id: "import-data", onclick: importData }, "データを読み込む…"),
     h("hr"),
     h("button", { class: "menu-item", role: "menuitem", onclick: openDisplay }, "表示設定…"),
+    h("button", { class: "menu-item", role: "menuitem", id: "check-update", onclick: checkUpdate }, "更新を確認"),
   );
 }
 
@@ -1045,6 +1047,7 @@ function openDisplay() {
   );
   lineHeight.value = String(display.editorLineHeight ?? DEFAULT_EDITOR_LINE_HEIGHT);
   $<HTMLInputElement>("#ghost-on").checked = ghostOn;
+  $<HTMLInputElement>("#update-check").checked = updateCheckOn;
   setDisplay(display);
   displaySaved = false;
   $<HTMLDialogElement>("#display").showModal();
@@ -1055,8 +1058,10 @@ async function saveDisplay(e: Event) {
   e.preventDefault();
   const d = displayFromForm();
   const ghost = $<HTMLInputElement>("#ghost-on").checked;
+  const updateCheck = $<HTMLInputElement>("#update-check").checked;
   const saved = await guard(
     Promise.all([
+      backend.setUiSetting(UPDATE_CHECK_SETTING, updateCheck ? "on" : "off"),
       backend.setUiSetting(FONT_SETTING, d.editorFont ?? ""),
       backend.setUiSetting(FONT_SIZE_SETTING, d.editorFontSize ? String(d.editorFontSize) : ""),
       backend.setUiSetting(LINE_HEIGHT_SETTING, d.editorLineHeight ? String(d.editorLineHeight) : ""),
@@ -1066,6 +1071,7 @@ async function saveDisplay(e: Event) {
   if (!saved) return;
   display = d;
   ghostOn = ghost;
+  updateCheckOn = updateCheck;
   displaySaved = true;
   $<HTMLDialogElement>("#display").close();
 }
@@ -1081,6 +1087,80 @@ function onDisplayClosed() {
   if (!displaySaved) setDisplay(display);
   editor.focus();
   editor.refreshGhost();
+}
+
+// ---- 更新（docs/update.md） -----------------------------------------------------
+
+// 起動時と 6 時間ごとに新しいバージョンを確かめるか（バックエンドが読む。off で確かめない）
+const UPDATE_CHECK_SETTING = "update_check";
+let updateCheckOn = true;
+/** 入れられる新しいバージョン */
+let updateAvailable: UpdateInfo | null = null;
+/** 「あとで」を押したバージョン（このバージョンのあいだは出さない。トレイには出したまま） */
+let updateDismissed: string | null = null;
+let updateInstalling: string | null = null;
+
+function renderUpdateBar() {
+  const bar = $("#update-bar");
+  const u = updateAvailable;
+  if (updateInstalling) {
+    bar.hidden = false;
+    bar.replaceChildren(h("span", {}, `バージョン ${updateInstalling} を入れています。終わると起動し直します…`));
+    return;
+  }
+  bar.hidden = !u || u.latest === updateDismissed;
+  if (!u || bar.hidden) return;
+  bar.replaceChildren(
+    h("span", {}, `新しいバージョン ${u.latest} があります（今は ${u.current}）`),
+    h("button", { type: "button", id: "update-install", class: "primary", onclick: installUpdate }, u.asset ? "更新して再起動" : "ダウンロードのページを開く"),
+    h("button", { type: "button", id: "update-later", onclick: () => { updateDismissed = u.latest; renderUpdateBar(); editor.focus(); } }, "あとで"),
+  );
+}
+
+function onUpdateAvailable(u: UpdateInfo) {
+  updateAvailable = u;
+  renderUpdateBar();
+}
+
+async function checkUpdate() {
+  closeWsMenu();
+  toast("更新を確かめています");
+  const st = await guard(backend.checkUpdate());
+  if (!st) return;
+  updateAvailable = st.available;
+  if (st.available) {
+    // 自分で確かめたときは「あとで」にしたものも出す
+    updateDismissed = null;
+    renderUpdateBar();
+  } else {
+    renderUpdateBar();
+    toast(`バージョン ${st.current} が最新です`);
+  }
+}
+
+async function installUpdate() {
+  const u = updateAvailable;
+  if (!u) return;
+  await flushSave();
+  if (u.asset) {
+    updateInstalling = u.latest;
+    renderUpdateBar();
+  }
+  // うまくいけばアプリが終了するので戻ってこない。戻ったら失敗か、ページを開いただけ
+  await guard(backend.installUpdate());
+  updateInstalling = null;
+  renderUpdateBar();
+}
+
+async function loadUpdate() {
+  const [setting, st] = await Promise.all([
+    backend.getUiSetting(UPDATE_CHECK_SETTING).catch(() => null),
+    backend.updateStatus().catch(() => null),
+  ]);
+  updateCheckOn = setting !== "off";
+  updateAvailable = st?.available ?? null;
+  if (st?.installing && st.available) updateInstalling = st.available.latest;
+  renderUpdateBar();
 }
 
 // ---- データの書き出しと読み込み ---------------------------------------------------
@@ -1205,6 +1285,7 @@ function shell() {
         <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7"></path></svg>
       </button>
     </header>
+    <div id="update-bar" class="banner update-bar" role="status" hidden></div>
     <div id="main">
       <nav id="nav" aria-label="断片の一覧"></nav>
       <section id="pane">
@@ -1267,6 +1348,8 @@ function shell() {
 @ で参照を挿入 · auth.ts 0O 1lI</div>
         <label class="check"><span><input id="ghost-on" type="checkbox" /> 入力中に、過去の入力から続きの候補を出す</span>
           <span class="hint">断片の本文とクリップボード履歴から探します。Tab で確定、Ctrl+→ で 1 語ずつ確定。一覧は Ctrl+Space（または Ctrl+J）</span></label>
+        <label class="check"><span><input id="update-check" type="checkbox" /> 新しいバージョンを自動で確かめる</span>
+          <span class="hint">起動したときと 6 時間ごとに GitHub のリリースを見ます。入れるのは「更新して再起動」を押したときだけです</span></label>
         <div class="dialog-actions">
           <span class="spacer"></span>
           <button id="display-cancel" type="button">キャンセル</button>
@@ -1457,6 +1540,12 @@ async function main() {
   wire();
   backend.onSummoned(onSummoned);
   backend.onIndexUpdated(onIndexUpdated);
+  backend.onUpdateAvailable(onUpdateAvailable);
+  backend.onUpdateInstalling((version) => {
+    updateInstalling = version;
+    renderUpdateBar();
+  });
+  await loadUpdate();
   ui.app = await backend.getState();
   await loadWorkspace();
   await loadClips();

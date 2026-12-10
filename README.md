@@ -82,6 +82,13 @@ AI に送る前のプロンプトを、Git の参照（ブランチ、コミッ�
    - 送信では本文を貼ってから、画像を 1 枚ずつ貼る（ブラウザの AI チャット、Cursor・VS Code のエージェントの入力欄）。
      ターミナルには画像を送らない。1 枚 10MB まで、1 つの断片に 20 枚まで（PNG・JPEG・GIF・WebP）。
 
+10. **最新版への更新**：[Releases](https://github.com/ryota-abe/prompt-drafter/releases/latest) の最新を確かめ、
+    新しいバージョンがあれば入れ替えて起動し直す（詳しくは `docs/update.md`）。
+    - 起動して 1 分後と 6 時間ごとに確かめる（表示設定で切れる）。トレイかワークスペースのメニューの「更新を確認」でも確かめられる。
+    - 見つかるとトレイのメニューと小窓のヘッダーの下に知らせる。入れるのは「更新して再起動」を押したときだけ。
+    - インストーラー（NSIS・MSI）で入れたものはインストーラーで、ポータブル版は exe を入れ替えて更新する
+      （ポータブル版のデータの `data\` はそのまま）。ダウンロードしたものはリリースに載っている SHA-256 で確かめてから使う。
+
 ### キー操作
 
 | キー | 動作 |
@@ -138,7 +145,8 @@ exe のプロパティ（詳細タブのファイル バージョン・製品バ
 main に push されるたびに、CI（Windows）がタグ `v<バージョン>` のリリースを作り、インストーラー（NSIS の exe と MSI）と
 ポータブル版の ZIP を置く。最新版は [Releases の最新](https://github.com/ryota-abe/prompt-drafter/releases/latest) から、
 GitHub にログインせずにダウンロードできる（リポジトリが公開のとき）。プルリクエストのビルドはリリースにせず、
-Actions の成果物にだけ残す。
+Actions の成果物にだけ残す。動いているアプリはこのリリースを見て自分を更新する（`docs/update.md`）ので、
+成果物の名前（`*_x64-setup.exe`、`*.msi`、`prompt-drafter-portable-*.zip`）と ZIP の中の `prompt-drafter.exe` の場所は変えない。
 
 - メジャー・マイナーを上げるときは `Cargo.toml` の `[workspace.package]` の `version` を手で書き換える
   （`node scripts/set-version.mjs 0.2.0` で 3 か所をまとめて書き換えられる）。パッチ番号は CI が決めるのでコミットしない。
@@ -159,6 +167,7 @@ crates/drafter-core   OS にも UI にも依存しない中核（Linux でテス
   skills.rs           スキルとスラッシュコマンドの走査
   complete.rs         @ と / の補完の検索と並べ方（@c のツリー用に、絞り込み時の親の置き換えも）
   title.rs            本文の1行目からタイトルを作る
+  update.rs           GitHub Releases からの更新：バージョンの比較、成果物の選択、SHA-256 の確かめ、exe の入れ替え
 crates/drafter-os     OS 連携のトレイト（Platform）と実装
   lib.rs              トレイトと DummyPlatform（Linux での開発・テスト用）
   popover.rs          小窓を呼び出し元の入力欄のそばに出す位置の計算（画面の端と入力欄を避ける）
@@ -166,6 +175,7 @@ crates/drafter-os     OS 連携のトレイト（Platform）と実装
   windows_impl.rs     前面ウィンドウの取得、フォーカスを戻して Ctrl+V、クリップボード履歴（WinRT）、
                       入力欄とキャレットの位置と中身（UI Automation、GetGUIThreadInfo）
 src-tauri             Tauri 本体：コマンド、ホットキー、トレイ、定期取得
+  src/update.rs       更新の定期的な確認、ダウンロード、終了を待って入れ替えて起動し直す（Windows）
 ui                    TypeScript + CodeMirror 6 の画面（Tauri の外ではモックのバックエンドで動く）
   src/graph.ts        @c のツリーのレーン割り当てと SVG
   src/suggest.ts      過去の入力（断片、クリップボード履歴）からの補完の検索と並べ方

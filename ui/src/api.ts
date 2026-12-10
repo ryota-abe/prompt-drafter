@@ -143,6 +143,35 @@ export interface ImportSummary {
   attachmentsAdded: number;
 }
 
+/** どう入れられたか。nsis・msi・portable は自動で入れ替え、manual（開発中のビルド）はリリースのページを開く */
+export type InstallKind = "nsis" | "msi" | "portable" | "manual";
+
+/** リリースに置いたファイル */
+export interface ReleaseAsset {
+  name: string;
+  browserDownloadUrl: string;
+  size: number;
+  digest: string | null;
+}
+
+/** 入れられる新しいバージョン（docs/update.md） */
+export interface UpdateInfo {
+  current: string;
+  latest: string;
+  /** リリースのページ */
+  pageUrl: string;
+  kind: InstallKind;
+  /** 入れ替えに使うファイル。null ならリリースのページを開いて手で入れてもらう */
+  asset: ReleaseAsset | null;
+}
+
+export interface UpdateStatus {
+  current: string;
+  kind: InstallKind;
+  available: UpdateInfo | null;
+  installing: boolean;
+}
+
 export interface Backend {
   getState(): Promise<AppState>;
   setCurrentWorkspace(id: string): Promise<void>;
@@ -193,9 +222,20 @@ export interface Backend {
   getUiSetting(key: string): Promise<string | null>;
   setUiSetting(key: string, value: string): Promise<void>;
 
+  /** 最後に確かめた更新の状態（確かめには行かない） */
+  updateStatus(): Promise<UpdateStatus>;
+  /** 今すぐ GitHub Releases の最新を確かめる */
+  checkUpdate(): Promise<UpdateStatus>;
+  /** 新しいバージョンを入れて起動し直す（うまくいけばアプリが終了するので戻らない） */
+  installUpdate(): Promise<void>;
+
   /** バックエンドからの通知。input は、ホットキーで呼び出し、呼び出し元のフォーカスがテキスト欄にあるときだけ */
   onSummoned(cb: (s: AppState, input: CallerInput | null) => void): void;
   onIndexUpdated(cb: (s: RepoStatus[]) => void): void;
+  /** 定期的な確認で新しいバージョンが見つかった */
+  onUpdateAvailable(cb: (u: UpdateInfo) => void): void;
+  /** トレイから更新を始めた（引数は入れるバージョン） */
+  onUpdateInstalling(cb: (version: string) => void): void;
 }
 
 export const inTauri = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
@@ -259,6 +299,15 @@ async function tauriBackend(): Promise<Backend> {
     },
     onIndexUpdated(cb) {
       listen<RepoStatus[]>("index-updated", (e) => cb(e.payload));
+    },
+    updateStatus: () => invoke("update_status"),
+    checkUpdate: () => invoke("check_update"),
+    installUpdate: () => invoke("install_update"),
+    onUpdateAvailable(cb) {
+      listen<UpdateInfo>("update-available", (e) => cb(e.payload));
+    },
+    onUpdateInstalling(cb) {
+      listen<string>("update-installing", (e) => cb(e.payload));
     },
   };
 }

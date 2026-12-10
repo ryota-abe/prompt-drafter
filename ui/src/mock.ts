@@ -15,6 +15,8 @@ import type {
   RepoStatus,
   SendOutcome,
   Status,
+  UpdateInfo,
+  UpdateStatus,
   Workspace,
 } from "./api";
 import { encodeToken, parseTokens, renderLabels } from "./tokens";
@@ -342,6 +344,13 @@ export function mockBackend(): Backend {
     __mockCaller: InputSnapshot | null;
     /** ホットキーで呼び出したことにする。input は呼び出し元のテキスト欄の中身（テキスト欄でなければ null） */
     __mockSummon: (input: InputSnapshot | null) => void;
+    /** 次に確かめたときに見つかることにする新しいバージョン */
+    __mockUpdate: UpdateInfo | null;
+    /** 定期的な確認で見つかったことにする（update-available） */
+    __mockUpdateFound: (u: UpdateInfo) => void;
+    /** installUpdate が呼ばれた回数と、失敗させるときの理由 */
+    __mockInstalled: number;
+    __mockInstallError: string | null;
     /** 次の送信で起きたことにする貼り付けの失敗（1 回で戻る） */
     __mockPasteFailure: "notPasted" | "mismatch" | "selectFailed" | null;
     /** 送信にかかる時間（ms）。二重に送らないことを確かめるため */
@@ -354,6 +363,16 @@ export function mockBackend(): Backend {
   w.__mockCaller = null;
   w.__mockPasteFailure = null;
   w.__mockSendDelay = 0;
+  w.__mockUpdate = null;
+  w.__mockInstalled = 0;
+  w.__mockInstallError = null;
+  let updateFound: ((u: UpdateInfo) => void) | null = null;
+  let knownUpdate: UpdateInfo | null = null;
+  w.__mockUpdateFound = (u) => {
+    knownUpdate = u;
+    updateFound?.(u);
+  };
+  const updateStatus = (): UpdateStatus => ({ current: "0.1.0", kind: "nsis", available: knownUpdate, installing: false });
   let summoned: ((s: AppState, input: CallerInput | null) => void) | null = null;
   let lastInput: InputSnapshot | null = null;
   w.__mockSummon = (raw) => {
@@ -585,6 +604,21 @@ export function mockBackend(): Backend {
       summoned = cb;
     },
     onIndexUpdated() {},
+    async updateStatus() {
+      return updateStatus();
+    },
+    async checkUpdate() {
+      knownUpdate = w.__mockUpdate;
+      return updateStatus();
+    },
+    async installUpdate() {
+      w.__mockInstalled++;
+      if (w.__mockInstallError) throw new Error(w.__mockInstallError);
+    },
+    onUpdateAvailable(cb) {
+      updateFound = cb;
+    },
+    onUpdateInstalling() {},
   };
   // Tauri と同じく、戻り値は毎回コピーにする（UI 側の変更がモックの状態に混ざらないように）
   const rec = api as unknown as Record<string, (...a: unknown[]) => unknown>;
