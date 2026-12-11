@@ -195,8 +195,8 @@ await test("ヘッダーの削除ボタンで開いている断片を消し、�
   await page.waitForSelector(".toast:has-text('削除しました')");
   assert.notEqual(await selectedTitle(page), title);
   assert.equal(await page.locator("#nav .row-title", { hasText: title }).count(), 0);
-  // Ctrl+P でも見つからない
-  await page.keyboard.press("Control+p");
+  // Ctrl+F でも見つからない
+  await page.keyboard.press("Control+f");
   await page.keyboard.type(title);
   assert.equal(await page.locator(".switch-item").count(), 0);
   await page.keyboard.press("Escape");
@@ -222,9 +222,9 @@ await test("一覧の行は 1 件ずつ枠で囲み、すき間を空ける", as
   assert.ok(boxes.every((b) => b.border === "1px"));
 });
 
-await test("Ctrl+P で断片を検索して開く", async (page) => {
+await test("Ctrl+F で断片を検索して開く", async (page) => {
   await page.click(".cm-content");
-  await page.keyboard.press("Control+p");
+  await page.keyboard.press("Control+f");
   await page.waitForSelector("#switch-input:focus");
   await page.keyboard.type("Webhook");
   await page.keyboard.press("Enter");
@@ -232,9 +232,21 @@ await test("Ctrl+P で断片を検索して開く", async (page) => {
   assert.equal(await selectedTitle(page), "決済Webhookの再送設計");
 });
 
-await test("Ctrl+P は既定で作業中とアーカイブを混ぜて探し、Tab で絞り込む", async (page) => {
+await test("Ctrl+P は画面で使わず、VS Code のクイックオープンに渡す", async (page) => {
   await page.click(".cm-content");
-  await page.keyboard.press("Control+p");
+  // 本物の Ctrl+P はブラウザの印刷を開くことがあるので、keydown を送って止めていないかを見る
+  const prevented = await page.evaluate(() => {
+    const e = new KeyboardEvent("keydown", { key: "p", code: "KeyP", ctrlKey: true, bubbles: true, cancelable: true });
+    document.querySelector(".cm-content").dispatchEvent(e);
+    return e.defaultPrevented;
+  });
+  assert.equal(prevented, false);
+  assert.equal(await page.locator("#switcher").isVisible(), false);
+});
+
+await test("Ctrl+F は既定で作業中とアーカイブを混ぜて探し、Tab で絞り込む", async (page) => {
+  await page.click(".cm-content");
+  await page.keyboard.press("Control+f");
   await page.waitForSelector("#switch-input:focus");
   const pill = () => page.textContent("#switch-pills .pill.on");
   const sections = () => page.$$eval("#switch-list .at-section", (els) => els.map((e) => e.textContent));
@@ -259,9 +271,9 @@ await test("Ctrl+P は既定で作業中とアーカイブを混ぜて探し、T
   assert.equal(await page.locator("#nav .archive-rows .row.selected").count(), 1);
 });
 
-await test("Ctrl+P の一覧も一覧と同じく、本文の続きとタグと日時を出す", async (page) => {
+await test("Ctrl+F の一覧も一覧と同じく、本文の続きとタグと日時を出す", async (page) => {
   await page.click(".cm-content");
-  await page.keyboard.press("Control+p");
+  await page.keyboard.press("Control+f");
   await page.waitForSelector("#switch-input:focus");
   const long = page.locator(".switch-main.long", { hasText: "決済Webhookの再送設計" });
   assert.equal(await long.locator(".row-preview").textContent(), "失敗時のバックオフと冪等性の扱いを整理して。");
@@ -272,18 +284,18 @@ await test("Ctrl+P の一覧も一覧と同じく、本文の続きとタグと�
   assert.equal(await short.locator(".row-meta time").count(), 1);
 });
 
-await test("Ctrl+P は #タグ でも探せる", async (page) => {
+await test("Ctrl+F は #タグ でも探せる", async (page) => {
   await page.click(".cm-content");
-  await page.keyboard.press("Control+p");
+  await page.keyboard.press("Control+f");
   await page.waitForSelector("#switch-input:focus");
   await page.keyboard.type("#定型");
   assert.deepEqual(await page.locator(".switch-item .row-title").allTextContents(), ["いつもの締め：テストを追加し既存テストが通ることを確認してください。"]);
 });
 
-await test("Ctrl+P の一覧で Ctrl+Enter を押すと、開かずにコピーする", async (page) => {
+await test("Ctrl+F の一覧で Ctrl+Enter を押すと、開かずにコピーする", async (page) => {
   await page.click(".cm-content");
   const title = await selectedTitle(page);
-  await page.keyboard.press("Control+p");
+  await page.keyboard.press("Control+f");
   await page.waitForSelector("#switch-input:focus");
   await page.keyboard.type("使い終えたプロンプト 2");
   await page.keyboard.press("Control+Enter");

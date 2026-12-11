@@ -70,7 +70,7 @@ function vscodeBackend(): Backend {
       vscode.postMessage({ kind: "call", id, method, args });
     });
 
-  // VS Code は Webview の中で押したキーを自分のキー割り当てにも渡す（Ctrl+P でクイックオープンが開くなど）。
+  // VS Code は Webview の中で押したキーを自分のキー割り当てにも渡す（Ctrl+N で新しいファイルが開くなど）。
   // 画面が処理したキー（preventDefault したもの）は、ウィンドウに届く前に止めて渡さない。
   document.addEventListener("keydown", (e) => {
     if (e.defaultPrevented) e.stopPropagation();
