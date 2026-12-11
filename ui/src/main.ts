@@ -387,7 +387,7 @@ function tagChip(t: string) {
   return h("span", { class: "tag" }, t);
 }
 
-/** 一覧と Ctrl+P の 1 件：タイトル、本文の先頭 2 行、タグと日時と画像の枚数 */
+/** 一覧と Ctrl+F の 1 件：タイトル、本文の先頭 2 行、タグと日時と画像の枚数 */
 function rowContent(f: Fragment) {
   const preview = previewText(f);
   const meta = h("span", { class: "row-meta" }, [
@@ -428,7 +428,7 @@ function renderNav() {
   const archived = shown.filter((f) => f.status === "archived");
 
   const head = h("div", { class: "nav-head" }, [
-    h("button", { class: "nav-search", type: "button", onclick: () => openSwitcher() }, [h("span", {}, "検索"), h("kbd", {}, "Ctrl+P")]),
+    h("button", { class: "nav-search", type: "button", onclick: () => openSwitcher() }, [h("span", {}, "検索"), h("kbd", {}, "Ctrl+F")]),
     h("button", { class: "icon-button nav-new", type: "button", "aria-label": "新しい断片（Ctrl+N）", title: "新しい断片（Ctrl+N）", onclick: () => newFragment() }, "＋"),
   ]);
 
@@ -702,7 +702,7 @@ function openImage(id: string, label: string) {
   $("#image-view-close").focus();
 }
 
-// ---- Ctrl+P：断片の検索 ------------------------------------------------------
+// ---- Ctrl+F：断片の検索 ------------------------------------------------------
 
 type SwitchFilter = "all" | "active" | "archived";
 const switchFilters: SwitchFilter[] = ["all", "active", "archived"];
@@ -1053,7 +1053,7 @@ function onKey(e: KeyboardEvent) {
     handled();
     // 押し続けたときのキーリピートでは繰り返さない
     if (!e.repeat) copyBody();
-  } else if (ctrl && key === "p") {
+  } else if (ctrl && !e.shiftKey && key === "f") {
     handled();
     openSwitcher();
   } else if (ctrl && key === "n") {
