@@ -1,10 +1,10 @@
 // CodeMirror 6 のエディタ。過去の入力（断片の本文）から、文節単位の予測（ゴーストテキストと候補の一覧、↑↓・Enter・Tab）と
-// 一覧（Ctrl+Space）で補完する。2 つの一覧は同時には出さず、見た目とキー操作（↑↓ で選ぶ、Tab・Enter で確定、Esc で閉じる）をそろえる。
+// 一覧（Ctrl+Space）で補完する。行頭か空白の直後で / を打つと、過去に打ったスキル名を一覧に出す。2 つの一覧は同時には出さず、見た目とキー操作（↑↓ で選ぶ、Tab・Enter で確定、Esc で閉じる）をそろえる。
 
 import { Compartment, EditorSelection, EditorState, Prec, StateEffect, StateField, type Text, type Transaction } from "@codemirror/state";
 import { Decoration, type DecorationSet, EditorView, ViewPlugin, type ViewUpdate, WidgetType, keymap, placeholder } from "@codemirror/view";
 import { defaultKeymap, history, historyKeymap } from "@codemirror/commands";
-import { type Ghost, KIND_ORDER as HIST_KIND_ORDER, PREDICT_LIMIT, type SuggestIndex, type SuggestItem, type SuggestKind, insertText, isQueryChar, listQueryFrom, nextWordLength } from "./suggest";
+import { type Ghost, KIND_ORDER as HIST_KIND_ORDER, PREDICT_LIMIT, type SkillItem, type SuggestIndex, type SuggestItem, type SuggestKind, insertText, isQueryChar, listQueryFrom, nextWordLength } from "./suggest";
 import { h, revealWithMargin } from "./dom";
 
 // ---- タイトル行 ---------------------------------------------------------------
@@ -581,6 +581,176 @@ class TagPopup {
   }
 }
 
+// ---- / でスキル名を補完する -------------------------------------------------------
+
+/** 行頭・空白・日本語・開き括弧の直後の / から、カーソルまで（`src/`、`A/B` のように英数字や記号の後ろの / では出さない） */
+const SKILL_QUERY_RE = /(?:^|[^\x21-\x7e]|[(\[{])\/([\w:.-]*)$/;
+/** 一覧に出すスキル名の数 */
+const SKILL_LIMIT = 8;
+
+/**
+ * 行頭・空白・日本語の直後で / を打つと、過去の断片に出てくるスキル名（`/code-review` など）を一覧に出す。
+ * 続けて打った文字で、名前の部分一致で絞り込む（`/rev` で `/code-review` も出る）。
+ * 見た目とキー操作は予測の候補の一覧にそろえる（↑↓ で選ぶ、Tab で確定、↑↓ で選んだあとは Enter でも確定、Esc で閉じる）。
+ * スキル名を打ち終えて Enter で改行したいことがあるので、↑↓ で選ぶまでは Enter を奪わない。
+ * 候補がなければ一覧を出さない（パスの / などで邪魔をしない）。
+ */
+class SkillPopup {
+  /** / の位置 */
+  active: { from: number } | null = null;
+  items: SkillItem[] = [];
+  selected = 0;
+  /** ↑↓ で選んだか（選ぶまでは Enter は改行のまま） */
+  armed = false;
+  /** Esc で閉じた / の位置（そこでは開き直さない） */
+  dismissedAt: number | null = null;
+  query = "";
+  dom: HTMLElement;
+
+  constructor(
+    readonly view: EditorView,
+    readonly history: HistoryOptions,
+    readonly blocked: () => boolean,
+  ) {
+    this.dom = h("div", { class: "at-popup suggest-popup skill-popup", role: "listbox", "aria-label": "スキル名", hidden: true });
+    this.dom.addEventListener("mousedown", (e) => e.preventDefault());
+    document.body.appendChild(this.dom);
+  }
+
+  /** 候補を出しているか（候補がなければキーを奪わない） */
+  get open() {
+    return this.active !== null && this.items.length > 0;
+  }
+
+  update(u: ViewUpdate) {
+    if (this.dismissedAt !== null && u.docChanged) this.dismissedAt = u.changes.mapPos(this.dismissedAt, -1);
+    if (!u.docChanged && !u.selectionSet && !u.focusChanged) return;
+    // 候補を確定した直後は開き直さない（続けて打てば、また絞り込む）
+    if (u.transactions.some((tr) => tr.isUserEvent("input.complete"))) return this.close();
+    const typed = u.transactions.some((tr) => tr.isUserEvent("input") || tr.isUserEvent("delete"));
+    const q = u.view.hasFocus && !u.view.composing && !this.blocked() ? this.queryAt(u.state) : null;
+    // 開くのは打った・消したときだけ。開いたあとはカーソルが / の語の中にあるあいだ開いておく
+    if (!q || q.from === this.dismissedAt || (!this.active && !typed) || (this.active && this.active.from !== q.from && !typed)) return this.close();
+    if (this.active?.from !== q.from) this.selected = 0;
+    if (typed) this.armed = false;
+    this.active = { from: q.from };
+    this.search(q.query);
+  }
+
+  /** カーソルの前の「/語」。カーソルの後ろが語の続きなら出さない */
+  queryAt(state: EditorState): { from: number; query: string } | null {
+    const sel = state.selection.main;
+    if (!sel.empty) return null;
+    const line = state.doc.lineAt(sel.head);
+    const after = state.doc.sliceString(sel.head, Math.min(line.to, sel.head + 1));
+    if (after && !/\s/.test(after)) return null;
+    const m = SKILL_QUERY_RE.exec(line.text.slice(0, sel.head - line.from));
+    if (!m) return null;
+    return { from: sel.head - m[1].length - 1, query: m[1] };
+  }
+
+  search(query: string) {
+    const state = this.view.state;
+    this.query = query;
+    this.items = this.history.index.skills(query, docWithoutLine(state.doc, state.doc.lineAt(state.selection.main.head).number), SKILL_LIMIT);
+    this.selected = Math.min(this.selected, Math.max(0, this.items.length - 1));
+    this.render();
+  }
+
+  close() {
+    if (!this.active) return;
+    this.active = null;
+    this.items = [];
+    this.selected = 0;
+    this.armed = false;
+    this.dom.hidden = true;
+  }
+
+  dismiss() {
+    if (this.active) this.dismissedAt = this.active.from;
+    this.close();
+  }
+
+  move(d: number) {
+    if (!this.items.length) return;
+    // 予測の一覧と同じく、最初の ↓ は 2 番目へ（1 番目は Tab で確定できる）。↑ は一番下へ
+    const next = this.armed || d < 0 ? this.selected + d : this.selected + 1;
+    this.selected = (next + this.items.length) % this.items.length;
+    this.armed = true;
+    this.render();
+    revealWithMargin(this.dom.querySelector(".at-item.selected"));
+  }
+
+  accept() {
+    const a = this.active;
+    const it = this.items[this.selected];
+    if (!a || !it) return false;
+    const head = this.view.state.selection.main.head;
+    this.close();
+    // 文字の入力として扱い、確定したあとに過去の入力から続き（スキル名の後ろに打っていたもの）を予測する
+    this.view.dispatch({
+      changes: { from: a.from, to: head, insert: it.text },
+      selection: { anchor: a.from + it.text.length },
+      userEvent: "input.complete",
+      scrollIntoView: true,
+    });
+    return true;
+  }
+
+  exclude() {
+    const it = this.items[this.selected];
+    if (!it) return;
+    this.history.onExclude(it.text);
+    this.search(this.query);
+  }
+
+  render() {
+    const a = this.active;
+    if (!a || !this.items.length) {
+      this.dom.hidden = true;
+      return;
+    }
+    const n = this.query.length;
+    const list = h(
+      "div",
+      { class: "at-list" },
+      this.items.map((it, i) => {
+        // 打った部分（名前の中で一致したところ）を薄くする
+        const at = it.match + 1;
+        const label = it.match >= 0 && n ? [it.text.slice(0, at), h("span", { class: "pl-typed" }, it.text.slice(at, at + n)), it.text.slice(at + n)] : [it.text];
+        return h(
+          "div",
+          {
+            class: "at-item" + (i === this.selected ? " selected" + (this.armed ? " armed" : "") : ""),
+            role: "option",
+            "aria-selected": String(i === this.selected),
+            title: it.text,
+            onmousemove: () => {
+              if (this.selected !== i) {
+                this.selected = i;
+                this.armed = true;
+                this.render();
+              }
+            },
+            onclick: () => {
+              this.selected = i;
+              this.accept();
+            },
+          },
+          [h("span", { class: "at-label mono" }, label), h("span", { class: "at-detail" }, it.count > 1 ? `${it.count} 回` : "")],
+        );
+      }),
+    );
+    this.dom.replaceChildren(list, suggestFoot(this.armed ? "Enter 確定" : "↑↓ で選んで Enter", ["Shift+Delete 除外"]));
+    this.dom.hidden = false;
+    placeSuggest(this.view, this.dom, a.from, this.view.state.selection.main.head);
+  }
+
+  destroy() {
+    this.dom.remove();
+  }
+}
+
 export interface DraftEditor {
   view: EditorView;
   setDoc(text: string): void;
@@ -605,6 +775,8 @@ export function createEditor(parent: HTMLElement, opts: EditorOptions): DraftEdi
   const hist = opts.history;
   let tagRef: TagPopup | null = null;
   const tagOpen = () => !!tagRef?.open;
+  let skillRef: SkillPopup | null = null;
+  const skillOpen = () => !!skillRef?.open;
   const tagPopup = ViewPlugin.define((view) => {
     tagRef = opts.tags ? new TagPopup(view, opts.tags) : null;
     return {
@@ -612,6 +784,17 @@ export function createEditor(parent: HTMLElement, opts: EditorOptions): DraftEdi
       destroy: () => {
         tagRef?.destroy();
         tagRef = null;
+      },
+    };
+  });
+  // # のタグの一覧や Ctrl+Space の一覧を開いているあいだは出さない
+  const skillPopup = ViewPlugin.define((view) => {
+    skillRef = hist ? new SkillPopup(view, hist, () => tagOpen() || !!histRef?.open) : null;
+    return {
+      update: (u: ViewUpdate) => skillRef?.update(u),
+      destroy: () => {
+        skillRef?.destroy();
+        skillRef = null;
       },
     };
   });
@@ -677,7 +860,7 @@ export function createEditor(parent: HTMLElement, opts: EditorOptions): DraftEdi
       }
       find(): ShownGhost | null {
         const view = this.view;
-        if (!hist || !hist.ghostEnabled() || !this.typing || !view.hasFocus || view.composing || histRef?.open || tagRef?.open) return null;
+        if (!hist || !hist.ghostEnabled() || !this.typing || !view.hasFocus || view.composing || histRef?.open || tagRef?.open || skillOpen()) return null;
         const sel = view.state.selection.main;
         if (!sel.empty) return null;
         const line = view.state.doc.lineAt(sel.head);
@@ -774,6 +957,20 @@ export function createEditor(parent: HTMLElement, opts: EditorOptions): DraftEdi
       { key: "Ctrl-j", run: () => tagOpen() },
     ]),
   );
+  // / のスキル名の一覧が開いているときも、ほかの一覧より先にキーを受ける
+  const skillKeys = Prec.highest(
+    keymap.of([
+      { key: "ArrowDown", run: () => (skillOpen() ? (skillRef!.move(1), true) : false) },
+      { key: "ArrowUp", run: () => (skillOpen() ? (skillRef!.move(-1), true) : false) },
+      { key: "Enter", run: () => skillOpen() && skillRef!.armed && skillRef!.accept() },
+      { key: "Tab", run: () => (skillOpen() ? (skillRef!.accept(), true) : false) },
+      { key: "Escape", run: () => (skillOpen() ? (skillRef!.dismiss(), true) : false) },
+      { key: "Shift-Delete", run: () => (skillOpen() ? (skillRef!.exclude(), true) : false) },
+      // Ctrl+Space の一覧とは同時に出さない
+      { key: "Ctrl-Space", run: () => skillOpen() },
+      { key: "Ctrl-j", run: () => skillOpen() },
+    ]),
+  );
   // 折り返しは断片を切り替えても（setDoc で状態を作り直しても）引き継ぐ
   const wrapping = new Compartment();
   let wrap = opts.wrap ?? true;
@@ -781,6 +978,7 @@ export function createEditor(parent: HTMLElement, opts: EditorOptions): DraftEdi
   const extensions = () => [
     history(),
     tagKeys,
+    skillKeys,
     completionKeys,
     keymap.of([...defaultKeymap.filter((b) => b.key !== "Mod-Enter"), ...historyKeymap]),
     wrapping.of(wrapExt()),
@@ -788,6 +986,7 @@ export function createEditor(parent: HTMLElement, opts: EditorOptions): DraftEdi
     titleLine,
     ...(opts.overlay ? [overlayMargin(opts.overlay)] : []),
     tagPopup,
+    skillPopup,
     histPopup,
     ghostPlugin,
     EditorView.updateListener.of((u) => {
@@ -811,9 +1010,10 @@ export function createEditor(parent: HTMLElement, opts: EditorOptions): DraftEdi
       return view.state.doc.sliceString(s.from, s.to);
     },
     focus: () => view.focus(),
-    popupOpen: () => tagOpen() || histOpen() || ghostShown(),
+    popupOpen: () => tagOpen() || skillOpen() || histOpen() || ghostShown(),
     closePopup: () => {
       tagRef?.close();
+      skillRef?.close();
       histRef?.close();
       if (ghostShown()) ghostRef!.dismiss();
     },

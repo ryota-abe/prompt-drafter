@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { KIND_ORDER, SuggestIndex, extractUrls, extractWords, insertText, listQueries, listQueryFrom, nextWordLength } from "./suggest";
+import { KIND_ORDER, SuggestIndex, extractSkills, extractUrls, extractWords, insertText, listQueries, listQueryFrom, nextWordLength } from "./suggest";
 
 const meta = (time = 1) => ({ time });
 
@@ -246,5 +246,45 @@ describe("insertText と listQueryFrom", () => {
     expect(listQueries("今日はテストを実").at(-1)).toBe("実");
     expect(listQueries("src/lib/au")).toEqual(["src/lib/au"]);
     expect(listQueries("")).toEqual([""]);
+  });
+});
+
+describe("スキル名", () => {
+  it("行頭・空白・括弧の直後の / から始まる名前を取る", () => {
+    expect(extractSkills("/code-review high で見て")).toEqual(["/code-review"]);
+    expect(extractSkills("まず /anthropic-skills:grilling で詰めて、（/init）も")).toEqual(["/anthropic-skills:grilling", "/init"]);
+    // 文の終わりの句読点は含めない
+    expect(extractSkills("最後に /review.")).toEqual(["/review"]);
+    expect(extractSkills("日本語の直後の/simplify")).toEqual(["/simplify"]);
+  });
+
+  it("パス・日付・A/B・URL は取らない", () => {
+    expect(extractSkills("src/main.ts と /usr/bin と ~/foo と ./bar")).toEqual([]);
+    expect(extractSkills("12/25 に A/B テスト")).toEqual([]);
+    expect(extractSkills("https://github.com/ryota-abe/prompt-drafter")).toEqual([]);
+    expect(extractSkills("/ だけ、/a は短すぎる")).toEqual([]);
+  });
+
+  it("/ だけなら過去のスキル名を全部出す。多くの断片に出てくるもの、新しいものを上に", () => {
+    const ix = index("/code-review を実行して", "/init して\n/code-review high", "/simplify で整えて");
+    expect(ix.skills("").map((s) => s.text)).toEqual(["/code-review", "/simplify", "/init"]);
+    expect(ix.skills("")[0]).toMatchObject({ count: 2, match: -1 });
+  });
+
+  it("続けて打った文字で部分一致で絞る。先頭、- や : の後ろ、途中の順", () => {
+    const ix = index("/review-pr", "/code-review", "/preview", "/anthropic-skills:grilling");
+    expect(ix.skills("rev").map((s) => s.text)).toEqual(["/review-pr", "/code-review", "/preview"]);
+    expect(ix.skills("grill").map((s) => s.text)).toEqual(["/anthropic-skills:grilling"]);
+    // 大文字・小文字は区別しない
+    expect(ix.skills("REV").map((s) => s.text)).toHaveLength(3);
+    expect(ix.skills("code-r")[0]).toMatchObject({ text: "/code-review", match: 0 });
+  });
+
+  it("打ったものと同じ名前と、除外した名前は出さない。今編集している断片の別の行からも出す", () => {
+    const ix = index("/code-review と /code-review-lite");
+    expect(ix.skills("code-review").map((s) => s.text)).toEqual(["/code-review-lite"]);
+    ix.excludes.add("/code-review-lite");
+    expect(ix.skills("code").map((s) => s.text)).toEqual(["/code-review"]);
+    expect(ix.skills("sim", "/simplify して\n").map((s) => s.text)).toEqual(["/simplify"]);
   });
 });
