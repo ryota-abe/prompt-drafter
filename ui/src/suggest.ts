@@ -5,6 +5,8 @@
 //   打ちかけの文節があればその続きを、文節の区切りの直後なら次の文節を出す。
 // - 一覧（Ctrl+Space）：今打っている語を含む単語・言い回し・URL を部分一致で出す。日本語は空白で区切らないので、
 //   打った語の末尾の 1 文節、2 文節…と検索語を変えて探し、長い検索語で一致したものを上にする。
+// - スキル名（`/` で打つもの）：行頭・空白・日本語の直後で `/` を打つと、過去に打ったスキル名（`/code-review` など）を出し、
+//   続けて打った文字を部分一致で絞り込む。
 //
 // 英字の大文字・小文字は区別せずに探す（同じ大小で一致したものを上にする）。
 
@@ -78,6 +80,36 @@ export function extractWords(text: string): string[] {
   return out;
 }
 
+/** スキル名の候補。前が英数字・パスの記号でない `/` から */
+const SKILL_RE = /(?<![\w/.:~\\-])\/[A-Za-z][\w:.-]*/g;
+
+/**
+ * スキル名（`/code-review`、`/anthropic-skills:grilling`）。行頭・空白・括弧などの直後の `/` から始まるもの。
+ * パス（`src/main.ts`、`/usr/bin`、`~/foo`）、日付（`12/25`）、`A/B`、URL は取らない。末尾の `.`・`:`・`-` は外す。
+ */
+export function extractSkills(text: string): string[] {
+  const plain = text.replace(URL_RE, (m) => " ".repeat(m.length));
+  const out: string[] = [];
+  for (const m of plain.matchAll(SKILL_RE)) {
+    // 後ろに / が続くならパス
+    if (plain[m.index! + m[0].length] === "/") continue;
+    const s = m[0].replace(/[.:-]+$/, "");
+    if (s.length >= 3) out.push(s);
+  }
+  return out;
+}
+
+/** スキル名の候補 */
+export interface SkillItem {
+  /** `/` から始まるスキル名 */
+  text: string;
+  /** 名前（`/` の後ろ）の中で、打った文字と一致した位置（打った文字が空なら -1） */
+  match: number;
+  /** 出てくる断片の数 */
+  count: number;
+  time: number;
+}
+
 // ---- 文節の索引 -------------------------------------------------------------------
 
 interface PInfo {
@@ -123,6 +155,8 @@ interface Source {
   lines: Line[];
   /** 一覧の候補（一覧を開いたときに作る） */
   items?: Map<string, SuggestKind>;
+  /** スキル名（`/` を打ったときに作る） */
+  skills?: Set<string>;
   an?: Analysis;
 }
 
@@ -225,6 +259,11 @@ function itemsOf(src: Source): Map<string, SuggestKind> {
   return items;
 }
 
+function skillsOf(src: Source): Set<string> {
+  src.skills ??= new Set(src.lines.flatMap((l) => extractSkills(l.text)));
+  return src.skills;
+}
+
 /** 一覧の並び（「すべて」で出す順） */
 export const KIND_ORDER: SuggestKind[] = ["word", "phrase", "url"];
 
@@ -296,10 +335,11 @@ export class SuggestIndex {
    */
   warm(deadline: number): boolean {
     for (const s of this.sources.values()) {
-      if (s.an && s.items) continue;
+      if (s.an && s.items && s.skills) continue;
       if (performance.now() > deadline) return false;
       analysis(s);
       itemsOf(s);
+      skillsOf(s);
     }
     return true;
   }
@@ -499,6 +539,42 @@ export class SuggestIndex {
     if (kind) return items.slice(0, limit);
     const per = Math.max(3, Math.floor(limit / KIND_ORDER.length));
     return KIND_ORDER.flatMap((k) => items.filter((it) => it.kind === k).slice(0, per));
+  }
+
+  /**
+   * スキル名の一覧。query は `/` の後ろに打った文字。名前に query を含むものを、部分一致で出す。
+   * 先頭で一致したもの、`-`・`:` の後ろ（語の頭）で一致したもの、途中で一致したものの順。同じなら出てくる断片の多い順、新しい順。
+   * 打ったものと同じスキル名（確定しても変わらない）は出さない。
+   */
+  skills(query: string, extra?: string, limit = 30): SkillItem[] {
+    const q = asciiLower(query);
+    const agg = new Map<string, SkillItem>();
+    for (const src of this.allSources(extra)) {
+      for (const text of skillsOf(src)) {
+        const it = agg.get(text);
+        if (it) {
+          it.count++;
+          it.time = Math.max(it.time, src.meta.time);
+          continue;
+        }
+        const name = asciiLower(text.slice(1));
+        const match = q ? name.indexOf(q) : -1;
+        if (q && match < 0) continue;
+        if (name === q || this.excludes.has(text)) continue;
+        agg.set(text, { text, match, count: 1, time: src.meta.time });
+      }
+    }
+    const rank = (it: SkillItem) => (it.match <= 0 ? 0 : /[-:_.]/.test(it.text[it.match]) ? 1 : 2);
+    return [...agg.values()]
+      .sort(
+        (a, b) =>
+          rank(a) - rank(b) ||
+          +b.text.slice(1).startsWith(query) - +a.text.slice(1).startsWith(query) ||
+          b.count - a.count ||
+          b.time - a.time ||
+          a.text.length - b.text.length,
+      )
+      .slice(0, limit);
   }
 
   private isExcludedItem(it: SuggestItem): boolean {

@@ -641,6 +641,76 @@ await test("# のタグの一覧は、見出しの「# 」、語の途中の #�
   assert.deepEqual(await currentTags(page), []);
 });
 
+// ---- / でスキル名を補完する ----
+
+const skillItems = (page) => page.locator(".skill-popup:not([hidden]) .at-item .at-label").allTextContents();
+
+await test("/ を打つと過去に打ったスキル名を出し、続けて打った文字で部分一致で絞って Tab で確定する", async (page) => {
+  await freshFragment(page);
+  // まだ打ったことのないスキル名なので、一覧は出ない
+  await page.keyboard.type("/code-review high で見て");
+  await page.keyboard.press("Enter");
+  await page.keyboard.type("まず /");
+  assert.deepEqual(await skillItems(page), ["/code-review"]);
+  await page.keyboard.type("anthropic-skills:grilling で詰めて");
+  assert.equal(await page.isVisible(".skill-popup"), false);
+  await page.keyboard.press("Enter");
+  await page.keyboard.type("/simplify して");
+  await page.keyboard.press("Enter");
+  // / だけで出す（同じくらいなら短い名前を上に）
+  await page.keyboard.type("/");
+  assert.deepEqual(await skillItems(page), ["/simplify", "/code-review", "/anthropic-skills:grilling"]);
+  // 部分一致で絞り、打った部分を薄くする
+  await page.keyboard.type("rev");
+  assert.deepEqual(await skillItems(page), ["/code-review"]);
+  assert.equal(await page.textContent(".skill-popup .at-item.selected .pl-typed"), "rev");
+  await page.keyboard.type("i");
+  await page.keyboard.press("Backspace");
+  await page.keyboard.press("Backspace");
+  await page.keyboard.press("Backspace");
+  await page.keyboard.press("Backspace");
+  await page.keyboard.type("gril");
+  assert.deepEqual(await skillItems(page), ["/anthropic-skills:grilling"]);
+  await page.keyboard.press("Tab");
+  assert.equal(await page.isVisible(".skill-popup"), false);
+  assert.ok((await text(page)).endsWith("\n/anthropic-skills:grilling"), await text(page));
+});
+
+await test("スキル名の一覧は ↑↓ で選ぶまで Enter を奪わない。Esc で閉じ、パスの / では出さない", async (page) => {
+  await freshFragment(page);
+  await page.keyboard.type("/code-review して\n/code-review-lite して\n/simplify して\n");
+  // 打ち終えたスキル名の行末の Enter は改行のまま
+  await page.keyboard.type("/code-review");
+  assert.deepEqual(await skillItems(page), ["/code-review-lite"]);
+  await page.keyboard.press("Enter");
+  assert.equal(await page.isVisible(".skill-popup"), false);
+  // 最初の ↓ は 2 番目へ。選んだあとの Enter で確定する
+  await page.keyboard.type("/");
+  assert.deepEqual(await skillItems(page), ["/simplify", "/code-review", "/code-review-lite"]);
+  await page.keyboard.press("ArrowDown");
+  assert.equal(await page.textContent(".skill-popup .at-item.selected .at-label"), "/code-review");
+  await page.keyboard.press("Enter");
+  assert.equal(await page.isVisible(".skill-popup"), false);
+  await page.keyboard.press("Enter");
+  // Esc で閉じた / では開き直さない
+  await page.keyboard.type("/sim");
+  assert.equal(await page.isVisible(".skill-popup"), true);
+  await page.keyboard.press("Escape");
+  assert.equal(await page.isVisible(".skill-popup"), false);
+  await page.keyboard.type("p");
+  assert.equal(await page.isVisible(".skill-popup"), false);
+  await page.keyboard.press("Enter");
+  // パスや A/B の / では出さない
+  await page.keyboard.type("src/");
+  assert.equal(await page.isVisible(".skill-popup"), false);
+  await page.keyboard.type("main.ts と A/");
+  assert.equal(await page.isVisible(".skill-popup"), false);
+  assert.equal(
+    await text(page),
+    "/code-review して\n/code-review-lite して\n/simplify して\n/code-review\n/code-review\n/simp\nsrc/main.ts と A/",
+  );
+});
+
 await test("過去の断片から次の文節をゴーストテキストで出し、Tab で確定するとすぐ次の文節を出す。Ctrl+→ は 1 文節ずつ", async (page) => {
   await freshFragment(page);
   await page.keyboard.type("現");
