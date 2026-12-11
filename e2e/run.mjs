@@ -95,13 +95,35 @@ await test("ヘッダーのボタンでアーカイブして次の断片を開�
   await showArchived(page);
   await page.locator("#nav .row", { hasText: title }).locator(".row-main").click();
   assert.equal(await page.isVisible("#banner"), true);
-  assert.equal(await page.getAttribute("#archive-button", "aria-label"), "作業中に戻す");
+  assert.equal(await page.getAttribute("#archive-button", "aria-label"), "作業中に戻す（Alt+A）");
   await page.click("#banner button:has-text('作業中に戻す')");
   await page.waitForSelector("#banner", { state: "hidden" });
   assert.equal(await archiveCount(page), 4);
   // 作業中の並びに戻る
   assert.equal(await page.locator("#nav .nav-body > .row.selected").count(), 1);
   assert.equal(await selectedTitle(page), title);
+});
+
+await test("Alt+A で開いている断片をアーカイブして次の断片を開き、開いたアーカイブは Alt+A で作業中に戻す", async (page) => {
+  const title = await selectedTitle(page);
+  assert.equal(await page.getAttribute("#archive-button", "aria-label"), "アーカイブ（Alt+A）");
+  await page.click(".cm-content");
+  await page.keyboard.press("Alt+a");
+  await page.waitForSelector(".toast:has-text('アーカイブしました')");
+  assert.notEqual(await selectedTitle(page), title);
+  assert.equal(await archiveCount(page), 5);
+  // 本文に文字を入れない（Mac の Option+A の「å」なども）
+  assert.equal(await page.evaluate(() => document.querySelector(".cm-content").textContent.includes("å")), false);
+  await showArchived(page);
+  await page.locator("#nav .row", { hasText: title }).locator(".row-main").click();
+  assert.equal(await page.isVisible("#banner"), true);
+  await page.click(".cm-content");
+  const body = await page.textContent(".cm-content");
+  await page.keyboard.press("Alt+a");
+  await page.waitForSelector("#banner", { state: "hidden" });
+  assert.equal(await archiveCount(page), 4);
+  assert.equal(await selectedTitle(page), title);
+  assert.equal(await page.textContent(".cm-content"), body, "本文は変えない");
 });
 
 await test("一覧の行のホバーアイコンでコピー・アーカイブする", async (page) => {

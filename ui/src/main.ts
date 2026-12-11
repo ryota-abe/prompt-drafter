@@ -228,6 +228,14 @@ async function unarchive(id: string) {
   render();
 }
 
+/** 開いている断片のアーカイブを切り替える（ヘッダーのボタンと Alt+A） */
+function toggleArchiveCurrent() {
+  const f = current();
+  if (!f) return;
+  if (f.status === "archived") unarchive(f.id);
+  else archive(f.id);
+}
+
 /** 削除を確かめてから、断片を消す（VS Code では OS のゴミ箱に移す） */
 function confirmTrash(id: string) {
   const f = ui.fragments.find((x) => x.id === id);
@@ -344,8 +352,9 @@ function renderHeader() {
   const archived = f?.status === "archived";
   arch.hidden = !f;
   arch.replaceChildren(archived ? unarchiveSvg(16) : archiveSvg(16));
-  arch.setAttribute("aria-label", archived ? "作業中に戻す" : "アーカイブ");
-  arch.title = archived ? "作業中に戻す" : "アーカイブ";
+  const archLabel = (archived ? "作業中に戻す" : "アーカイブ") + "（Alt+A）";
+  arch.setAttribute("aria-label", archLabel);
+  arch.title = archLabel;
   $("#trash-button").hidden = !f || isEmpty(f);
   $("#wrap-button").setAttribute("aria-pressed", String(wrapOn));
   renderMenu();
@@ -1061,6 +1070,10 @@ function onKey(e: KeyboardEvent) {
     // VS Code と同じ Alt+Z。キー配列や IME に左右されないよう e.code で見る
     handled();
     toggleWrap();
+  } else if (e.altKey && !ctrl && !e.shiftKey && e.code === "KeyA") {
+    // 開いている断片のアーカイブを切り替える。Alt+Z と同じく e.code で見る
+    handled();
+    if (!e.repeat) toggleArchiveCurrent();
   } else if (e.key === "Escape") {
     if (editor.popupOpen()) return;
     if (ui.menuOpen) {
@@ -1171,12 +1184,7 @@ function wire() {
     ui.listHidden = !ui.listHidden;
     render();
   };
-  $("#archive-button").onclick = () => {
-    const f = current();
-    if (!f) return;
-    if (f.status === "archived") unarchive(f.id);
-    else archive(f.id);
-  };
+  $("#archive-button").onclick = toggleArchiveCurrent;
   $("#trash-button").replaceChildren(trashSvg(16));
   $("#trash-button").onclick = () => {
     const f = current();
