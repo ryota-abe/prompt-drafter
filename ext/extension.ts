@@ -47,6 +47,14 @@ export function activate(ctx: vscode.ExtensionContext) {
     vscode.commands.registerCommand("promptMemo.openFolder", openFolder),
     vscode.window.registerWebviewPanelSerializer(VIEW_TYPE, {
       async deserializeWebviewPanel(p: vscode.WebviewPanel) {
+        // 前の版で開いたタブは、隠れると画面を捨てる設定のまま戻ってくる（この設定はあとから変えられない）。
+        // 作り直して、次からはタブに戻ってもすぐ出るようにする
+        if (!p.options.retainContextWhenHidden) {
+          const column = p.viewColumn ?? vscode.ViewColumn.Active;
+          p.dispose();
+          setupPanel(createPanel(column));
+          return;
+        }
         setupPanel(p);
       },
     }),
@@ -82,8 +90,15 @@ function openPanel() {
     panel.reveal();
     return;
   }
-  const p = vscode.window.createWebviewPanel(VIEW_TYPE, TITLE, vscode.ViewColumn.Active, {});
-  setupPanel(p);
+  setupPanel(createPanel(vscode.ViewColumn.Active));
+}
+
+function createPanel(column: vscode.ViewColumn) {
+  return vscode.window.createWebviewPanel(VIEW_TYPE, TITLE, column, {
+    // ほかのタブから戻るたびに画面を一から作り直さない（スクリプトと CodeMirror の読み込み、
+    // 画面の設定と断片の一覧の取り直しで、表示が遅れる）。保存待ちの入力も捨てずに済む
+    retainContextWhenHidden: true,
+  });
 }
 
 /** 保存先のフォルダーをエクスプローラーで開く。
