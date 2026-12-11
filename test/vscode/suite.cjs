@@ -38,6 +38,8 @@ test("コマンドでタブを開くと、画面が読み込まれて断片の�
   );
   // 画面のスクリプトが CSP の下で動き、拡張とやりとりできている
   await until("画面から listFragments が届く", () => api.calls.includes("listFragments"));
+  // ほかのタブから戻ったときに画面を作り直さない
+  assert.equal(api.panel.options.retainContextWhenHidden, true);
   // もう一度開いてもタブは増えない
   await vscode.commands.executeCommand("promptMemo.open");
   const tabs = vscode.window.tabGroups.all.flatMap((g) => g.tabs).filter((t) => t.input instanceof vscode.TabInputWebview);
